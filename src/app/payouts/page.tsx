@@ -5,7 +5,7 @@ import AdminLayout from "@/components/admin/AdminLayout";
 
 export default function PayoutPage() {
     return (
-        <AdminLayout title="Content">
+        <AdminLayout title="Payouts">
             <div className="min-h-full flex items-center justify-center bg-[#0e0e0e]">
                 <div className="text-center">
                     <h1 className="text-[28px] font-bold text-white">

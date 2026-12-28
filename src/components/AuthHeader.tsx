@@ -5,7 +5,7 @@ import Divider from "./Divider";
 export default function AuthHeader() {
     return (
         <div className="absolute top-0 w-full flex flex-col justify-center">
-            <div className="my-3 w-full flex justify-center">
+            <div className="my-5 w-full flex justify-center">
                 <div className="flex items-center">
                     {/* Logo */}
                     <div>

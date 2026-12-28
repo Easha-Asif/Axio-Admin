@@ -1,6 +1,8 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
+import { ErrorBanner } from "@/components/ui/LoadState";
+import { Skeleton } from "@/components/ui/Skeleton";
 import { db } from "@/lib/firebase";
 import { doc, getDoc } from "firebase/firestore";
 import Link from "next/link";
@@ -25,33 +27,34 @@ export default function PublicLegalPage({ type }: { type: LegalType }) {
     const [updatedAt, setUpdatedAt] = useState<Date | null>(null);
     const [version, setVersion] = useState<string | null>(null);
     const [loading, setLoading] = useState(true);
+    const [error, setError] = useState<string | null>(null);
 
     const dbKey = TYPE_MAP[type];
     const title = TITLE_MAP[type];
 
-    useEffect(() => {
-        async function load() {
-            try {
-                const ref = doc(db, "legal_documents", dbKey);
-                const snap = await getDoc(ref);
-                if (snap.exists()) {
-                    const data = snap.data();
-                    setContent(data.content || "");
-                    setStatus(data.status || "draft");
-                    setVersion(data.version || null);
-                    setUpdatedAt(data.updated_at?.toDate ? data.updated_at.toDate() : null);
-                } else {
-                    setContent(`<h2>${title}</h2><p>This document has not been published yet.</p>`);
-                    setStatus("draft");
-                }
-            } catch {
-                setContent("<p>Failed to load this document. Please try again later.</p>");
-            } finally {
-                setLoading(false);
+    const load = useCallback(async () => {
+        setLoading(true);
+        setError(null);
+        try {
+            const snap = await getDoc(doc(db, "legal_documents", dbKey));
+            if (snap.exists()) {
+                const data = snap.data();
+                setContent(data.content || "");
+                setStatus(data.status || "draft");
+                setVersion(data.version || null);
+                setUpdatedAt(data.updated_at?.toDate ? data.updated_at.toDate() : null);
+            } else {
+                setContent("<p>This document has not been published yet.</p>");
+                setStatus("draft");
             }
+        } catch {
+            setError("Failed to load this document. Please try again later.");
+        } finally {
+            setLoading(false);
         }
-        load();
-    }, [dbKey, title]);
+    }, [dbKey]);
+
+    useEffect(() => { load(); }, [load]);
 
     return (
         <div className="min-h-screen bg-[#0D1117]">
@@ -85,32 +88,33 @@ export default function PublicLegalPage({ type }: { type: LegalType }) {
 
             {/* Content */}
             <main className="max-w-4xl mx-auto px-5 py-12">
-                {loading ? (
-                    <div className="space-y-4">
-                        <div className="h-10 bg-[#131B2E] rounded-xl w-1/3 animate-pulse" />
-                        <div className="h-4 bg-[#131B2E] rounded w-1/4 animate-pulse" />
-                        <div className="mt-8 space-y-3">
-                            {[1, 2, 3, 4, 5, 6].map((i) => (
-                                <div key={i} className="h-4 bg-[#131B2E] rounded animate-pulse" style={{ width: `${70 + Math.random() * 30}%` }} />
-                            ))}
-                        </div>
+                <div className="mb-8 border-b border-[#1E2433] pb-6">
+                    <h1 className="text-[32px] font-bold text-white">{title}</h1>
+                    {loading ? (
+                        <Skeleton className="mt-[13px] mb-[4px] h-[11px] w-[190px]" />
+                    ) : updatedAt && (
+                        <p className="mt-2 text-[13px] text-[#6B7280]">
+                            Last updated:{" "}
+                            {updatedAt.toLocaleDateString("en-US", { month: "long", day: "numeric", year: "numeric" })}
+                        </p>
+                    )}
+                </div>
+
+                {error ? (
+                    <ErrorBanner message={error} onRetry={load} />
+                ) : loading ? (
+                    <div>
+                        {[0, 1, 2].map((section) => (
+                            <div key={section} className="mb-10">
+                                <Skeleton className={`h-[20px] ${["w-[34%]", "w-[26%]", "w-[40%]"][section]}`} />
+                                {["w-[97%]", "w-[92%]", "w-[95%]", "w-[58%]"].map((w) => (
+                                    <Skeleton key={w} className={`mt-[14px] h-[11px] ${w}`} />
+                                ))}
+                            </div>
+                        ))}
                     </div>
                 ) : (
                     <>
-                        <div className="mb-8 pb-6 border-b border-[#1E2433]">
-                            <h1 className="text-white text-[32px] font-bold">{title}</h1>
-                            {updatedAt && (
-                                <p className="text-[#4B5563] text-[13px] mt-2">
-                                    Last updated:{" "}
-                                    {updatedAt.toLocaleDateString("en-US", {
-                                        month: "long",
-                                        day: "numeric",
-                                        year: "numeric",
-                                    })}
-                                </p>
-                            )}
-                        </div>
-
                         <div
                             className="legal-content"
                             dangerouslySetInnerHTML={{ __html: content ?? "" }}

@@ -13,7 +13,7 @@ type AppButtonProps = {
     disabled?: boolean;
     cursor?: Cursor;
     className?: string;
-    loadingText?: string,
+    loadingText?: React.ReactNode;
 };
 
 export default function AppButton({

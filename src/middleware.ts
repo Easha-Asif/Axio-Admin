@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
+import { SESSION_COOKIE } from "@/lib/sessionCookie";
 
 export function middleware(req: NextRequest) {
     const { pathname } = req.nextUrl;
@@ -17,9 +18,7 @@ export function middleware(req: NextRequest) {
         return NextResponse.next();
     }
 
-    const token = req.cookies.get("token")?.value;
-
-    console.log("token", token);
+    const token = req.cookies.get(SESSION_COOKIE)?.value;
 
     const publicRoutes = ["/login", "/signup", "/otp", "/premium-access", "/subscription-required", "/forgot-password"];
 

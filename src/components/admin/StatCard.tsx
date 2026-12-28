@@ -1,33 +1,41 @@
+import { TrendingDown, TrendingUp } from "lucide-react";
+import { Skeleton } from "@/components/ui/Skeleton";
+
 interface StatCardProps {
     label: string;
     value: string | number;
-    change?: string;
-    changeType?: "up" | "down" | "neutral";
-    action?: React.ReactNode;
+    /** Percent change; null hides it. */
+    trend?: number | null;
+    /** Text beside the value, in place of a trend. */
+    note?: React.ReactNode;
     loading?: boolean;
+    /** Width class of the value placeholder. */
+    skeletonWidth?: string;
 }
 
-export default function StatCard({ label, value, change, changeType = "up", action, loading }: StatCardProps) {
-    const changeColor = changeType === "up" ? "text-emerald-400" : changeType === "down" ? "text-red-400" : "text-[#6B7280]";
+export default function StatCard({ label, value, trend, note, loading, skeletonWidth = "w-[96px]" }: StatCardProps) {
+    const up = (trend ?? 0) >= 0;
+    const TrendIcon = up ? TrendingUp : TrendingDown;
 
     return (
-        <div className="bg-[#131B2E] border border-[#1E2433] rounded-xl p-4 flex flex-col gap-2">
-            <div className="flex justify-between items-start">
-                <p className="text-[#6B7280] text-[11px] uppercase tracking-widest font-medium">{label}</p>
-                {action && <div className="text-[#4B5563]">{action}</div>}
+        <div className="min-w-0 rounded-[12px] border border-[#1E2433] bg-[#131B2E] p-4 sm:p-6">
+            <p className="text-[12px] leading-[16px] font-semibold tracking-[0.05em] text-[#9CA3AF] uppercase">{label}</p>
+            <div className="mt-2 flex min-h-[36px] flex-wrap items-center gap-x-3 gap-y-1">
+                {loading ? (
+                    <Skeleton strong className={`h-[30px] rounded-[8px] ${skeletonWidth}`} />
+                ) : (
+                    <>
+                        <span className="text-[26px] leading-[36px] font-bold tracking-tight text-white sm:text-[30px]">{value}</span>
+                        {trend != null && (
+                            <span className={`inline-flex items-center gap-1 text-[12px] font-semibold ${up ? "text-emerald-400" : "text-red-400"}`}>
+                                <TrendIcon size={12} />
+                                {Math.abs(trend).toFixed(1)}%
+                            </span>
+                        )}
+                        {note}
+                    </>
+                )}
             </div>
-            {loading ? (
-                <div className="h-8 w-32 bg-[#1E2433] rounded-lg animate-pulse" />
-            ) : (
-                <div className="flex items-end gap-2">
-                    <span className="text-white text-[26px] font-bold leading-none tracking-tight">{value}</span>
-                    {change && (
-                        <span className={`text-[12px] font-medium mb-0.5 ${changeColor}`}>
-                            {changeType === "up" ? "↑" : changeType === "down" ? "↓" : ""} {change}
-                        </span>
-                    )}
-                </div>
-            )}
         </div>
     );
 }

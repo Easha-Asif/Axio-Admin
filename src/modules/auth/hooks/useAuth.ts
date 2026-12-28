@@ -47,13 +47,15 @@ export const useAuth = () => {
      */
     const logout = async () => {
         setLoading(true);
+        setError(null);
         try {
             await authService.logout();
             router.push("/login");
             router.refresh();
         } catch (err: any) {
             console.error("Logout failed", err);
-        } finally {
+            setError("Couldn't log you out. Please try again.");
+            // On success it stays busy until the login page replaces this one.
             setLoading(false);
         }
     };

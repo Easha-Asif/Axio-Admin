@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useEffect, useRef } from "react";
+import { Skeleton } from "@/components/ui/Skeleton";
 import { LegalDocument, LegalDocuments } from "@/modules/settings/services/settings.service";
 
 type LegalType = keyof LegalDocuments;
@@ -17,7 +18,7 @@ interface Props {
     loading: boolean;
     saving: boolean;
     onClose: () => void;
-    onSave: (content: string, status: "draft" | "published") => Promise<void>;
+    onSave: (content: string, status: "draft" | "published") => Promise<boolean>;
 }
 
 // ── Toolbar Button ─────────────────────────────────────────────────────────
@@ -72,8 +73,7 @@ export default function LegalEditorModal({ type, document, loading, saving, onCl
     const getContent = () => editorRef.current?.innerHTML ?? "";
 
     const handleSave = async (status: "draft" | "published") => {
-        await onSave(getContent(), status);
-        setIsDirty(false);
+        if (await onSave(getContent(), status)) setIsDirty(false);
     };
 
     // Close on Escape
@@ -85,7 +85,7 @@ export default function LegalEditorModal({ type, document, loading, saving, onCl
 
     return (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-sm">
-            <div className="w-full max-w-4xl bg-[#0D1117] border border-[#1E2433] rounded-2xl flex flex-col max-h-[90vh] shadow-2xl">
+            <div className="w-full max-w-4xl bg-[#0D1117] border border-[#1E2433] rounded-2xl overflow-hidden flex flex-col max-h-[90vh] shadow-2xl">
                 {/* Header */}
                 <div className="flex items-center justify-between px-5 py-4 border-b border-[#1E2433] flex-shrink-0">
                     <div>
@@ -156,14 +156,11 @@ export default function LegalEditorModal({ type, document, loading, saving, onCl
 
                 {/* Editor Area */}
                 <div className="flex-1 overflow-y-auto p-1">
-                    {loading ? (
-                        <div className="flex items-center justify-center h-64">
-                            <span className="w-5 h-5 border-2 border-blue-600/30 border-t-blue-600 rounded-full animate-spin" />
-                        </div>
-                    ) : (
+                    {/* The editor holds its content in the DOM, so it stays mounted under the placeholder. */}
+                    <div className="relative">
                         <div
                             ref={editorRef}
-                            contentEditable
+                            contentEditable={!loading}
                             suppressContentEditableWarning
                             onInput={() => setIsDirty(true)}
                             className="min-h-[400px] p-6 text-[#D1D5DB] text-[13px] leading-relaxed outline-none prose-dark"
@@ -171,11 +168,19 @@ export default function LegalEditorModal({ type, document, loading, saving, onCl
                                 lineHeight: "1.75",
                             }}
                         />
-                    )}
+                        {loading && (
+                            <div className="absolute inset-0 bg-[#0D1117] p-6">
+                                <Skeleton className="h-[20px] w-[38%]" />
+                                {["w-[94%]", "w-[88%]", "w-[97%]", "w-[62%]", "w-[91%]", "w-[84%]", "w-[45%]"].map((w) => (
+                                    <Skeleton key={w} className={`mt-[14px] h-[11px] ${w}`} />
+                                ))}
+                            </div>
+                        )}
+                    </div>
                 </div>
 
                 {/* Footer */}
-                <div className="flex items-center justify-between px-5 py-4 border-t border-[#1E2433] bg-[#131B2E] flex-shrink-0">
+                <div className="flex flex-wrap items-center justify-between gap-3 px-4 sm:px-5 py-4 border-t border-[#1E2433] bg-[#131B2E] flex-shrink-0">
                     <div className="flex items-center gap-2">
                         <a
                             href={`/legal/${type.replace(/_/g, "-")}`}
@@ -190,24 +195,24 @@ export default function LegalEditorModal({ type, document, loading, saving, onCl
                             <span className="text-[10px] text-amber-400/70">● Unsaved changes</span>
                         )}
                     </div>
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
                         <button
                             onClick={onClose}
-                            className="px-4 py-2 rounded-xl border border-[#1E2433] text-[#6B7280] text-[12px] hover:text-white transition-colors"
+                            className="px-3 sm:px-4 py-2 whitespace-nowrap rounded-xl border border-[#1E2433] text-[#6B7280] text-[12px] hover:text-white transition-colors"
                         >
                             Cancel
                         </button>
                         <button
                             onClick={() => handleSave("draft")}
-                            disabled={saving}
-                            className="px-4 py-2 rounded-xl border border-[#1E2433] text-white text-[12px] hover:bg-[#1E2433] transition-colors"
+                            disabled={saving || loading}
+                            className="px-3 sm:px-4 py-2 whitespace-nowrap rounded-xl border border-[#1E2433] text-white text-[12px] hover:bg-[#1E2433] transition-colors"
                         >
                             Save Draft
                         </button>
                         <button
                             onClick={() => handleSave("published")}
-                            disabled={saving}
-                            className="flex items-center gap-2 px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-[12px] font-semibold transition-colors"
+                            disabled={saving || loading}
+                            className="flex items-center gap-2 px-3 sm:px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-[12px] font-semibold transition-colors"
                         >
                             {saving ? (
                                 <span className="w-3.5 h-3.5 border-2 border-white/30 border-t-white rounded-full animate-spin" />

@@ -126,6 +126,22 @@ export const invitationService = {
         return data.userRef as string;
     },
 
+    /** Sent and expiry times by user id (max 30 ids). Empty when they can't be read. */
+    async getInvitationDates(userIds: string[]): Promise<Map<string, Pick<Invitation, "expiry" | "updated_at">>> {
+        const dates = new Map<string, Pick<Invitation, "expiry" | "updated_at">>();
+        if (userIds.length === 0) return dates;
+        try {
+            const snap = await getDocs(query(collection(db, "invitations"), where("userRef", "in", userIds)));
+            snap.forEach((d) => {
+                const { userRef, expiry, updated_at } = d.data() as Invitation;
+                dates.set(userRef, { expiry, updated_at });
+            });
+        } catch (e) {
+            console.error("Failed to load invitation dates:", e);
+        }
+        return dates;
+    },
+
     async removeInvitationsByUserId(userId: string): Promise<void> {
         try {
             const invRef = collection(db, "invitations");

@@ -4,128 +4,121 @@ import { useState, useEffect, useCallback } from "react";
 import {
     settingsService,
     GlobalSettings,
-    LegalDocument,
     LegalDocuments,
     AuditLogEntry,
 } from "./services/settings.service";
 
+type LegalType = keyof LegalDocuments;
+
+const LEGAL_TYPES: LegalType[] = ["terms_of_service", "privacy_policy", "creator_agreement"];
+
 export function useSettings() {
-    const [settings, setSettings] = useState<GlobalSettings>({
-        min_payout_val: 100,
-        platform_fee_percentage: 15.0,
-        default_payout_frequency: "bi-weekly",
-        enable_instant_payouts: false,
-    });
-    const [originalSettings, setOriginalSettings] = useState<GlobalSettings>(settings);
-    const [settingsLoading, setSettingsLoading] = useState(true);
+    // Null until loaded, so defaults can never be saved over the real values.
+    const [settings, setSettings] = useState<GlobalSettings | null>(null);
+    const [originalSettings, setOriginalSettings] = useState<GlobalSettings | null>(null);
     const [settingsSaving, setSettingsSaving] = useState(false);
     const [settingsError, setSettingsError] = useState<string | null>(null);
 
     const [legalDocs, setLegalDocs] = useState<Partial<LegalDocuments>>({});
-    const [legalLoading, setLegalLoading] = useState<Record<string, boolean>>({});
-    const [legalSaving, setLegalSaving] = useState<Record<string, boolean>>({});
+    const [legalErrors, setLegalErrors] = useState<Partial<Record<LegalType, string>>>({});
+    const [legalSaving, setLegalSaving] = useState<Partial<Record<LegalType, boolean>>>({});
 
-    const [auditLog, setAuditLog] = useState<AuditLogEntry[]>([]);
+    const [auditLog, setAuditLog] = useState<AuditLogEntry[] | null>(null);
     const [auditLoading, setAuditLoading] = useState(true);
+    const [auditError, setAuditError] = useState<string | null>(null);
 
-    // Load settings on mount
     const loadSettings = useCallback(async () => {
-        setSettingsLoading(true);
         setSettingsError(null);
-        const data = await settingsService.getGlobalSettings();
-        setSettings(data);
-        setOriginalSettings(data);
-        setSettingsLoading(false);
+        try {
+            const data = await settingsService.getGlobalSettings();
+            setSettings(data);
+            setOriginalSettings(data);
+        } catch (e: any) {
+            setSettingsError(e.message || "Failed to load settings");
+        }
+    }, []);
+
+    const loadLegalDoc = useCallback(async (type: LegalType) => {
+        setLegalErrors((p) => ({ ...p, [type]: undefined }));
+        try {
+            const doc = await settingsService.getLegalDocument(type);
+            setLegalDocs((p) => ({ ...p, [type]: doc }));
+        } catch (e: any) {
+            setLegalErrors((p) => ({ ...p, [type]: e.message || "Failed to load document" }));
+        }
+    }, []);
+
+    const loadAuditLog = useCallback(async () => {
+        setAuditLoading(true);
+        setAuditError(null);
+        try {
+            setAuditLog(await settingsService.getRecentAuditLog(4));
+        } catch (e: any) {
+            setAuditError(e.message || "Failed to load recent changes");
+        } finally {
+            setAuditLoading(false);
+        }
     }, []);
 
     useEffect(() => {
         loadSettings();
-    }, [loadSettings]);
-
-    // Load audit log on mount
-    const loadAuditLog = useCallback(async () => {
-        setAuditLoading(true);
-        const entries = await settingsService.getRecentAuditLog(8);
-        setAuditLog(entries);
-        setAuditLoading(false);
-    }, []);
-
-    useEffect(() => {
         loadAuditLog();
-    }, [loadAuditLog]);
+        LEGAL_TYPES.forEach(loadLegalDoc);
+    }, [loadSettings, loadAuditLog, loadLegalDoc]);
 
-    const saveSettings = useCallback(async (): Promise<boolean> => {
+    const saveSettings = async (): Promise<boolean> => {
+        if (!settings || !originalSettings) return false;
         setSettingsSaving(true);
-        setSettingsError(null);
         try {
             await settingsService.saveGlobalSettings(settings, originalSettings);
             setOriginalSettings(settings);
-            await loadAuditLog();
+            loadAuditLog();
             return true;
-        } catch (e: any) {
-            setSettingsError(e.message || "Failed to save settings");
+        } catch (e) {
+            console.error("Failed to save settings:", e);
             return false;
         } finally {
             setSettingsSaving(false);
         }
-    }, [settings, originalSettings, loadAuditLog]);
+    };
 
-    const updateSetting = useCallback(<K extends keyof GlobalSettings>(
-        key: K,
-        value: GlobalSettings[K]
-    ) => {
-        setSettings((prev) => ({ ...prev, [key]: value }));
-    }, []);
+    const updateSetting = <K extends keyof GlobalSettings>(key: K, value: GlobalSettings[K]) =>
+        setSettings((prev) => prev && { ...prev, [key]: value });
 
-    // Load a legal document
-    const loadLegalDoc = useCallback(async (type: keyof LegalDocuments) => {
-        setLegalLoading((p) => ({ ...p, [type]: true }));
-        const doc = await settingsService.getLegalDocument(type);
-        setLegalDocs((p) => ({ ...p, [type]: doc }));
-        setLegalLoading((p) => ({ ...p, [type]: false }));
-    }, []);
-
-    // Save a legal document
-    const saveLegalDoc = useCallback(async (
-        type: keyof LegalDocuments,
-        content: string,
-        status: "draft" | "published"
-    ): Promise<boolean> => {
+    const saveLegalDoc = async (type: LegalType, content: string, status: "draft" | "published"): Promise<boolean> => {
         setLegalSaving((p) => ({ ...p, [type]: true }));
         try {
             await settingsService.saveLegalDocument(type, content, status);
-            setLegalDocs((p) => ({
-                ...p,
-                [type]: { ...(p[type] as LegalDocument), content, status },
-            }));
-            await loadAuditLog();
+            // Read it back for the new version number and date.
+            await loadLegalDoc(type);
+            loadAuditLog();
             return true;
         } catch (e) {
+            console.error("Failed to save document:", e);
             return false;
         } finally {
             setLegalSaving((p) => ({ ...p, [type]: false }));
         }
-    }, [loadAuditLog]);
-
-    const isDirty = JSON.stringify(settings) !== JSON.stringify(originalSettings);
+    };
 
     return {
         settings,
-        settingsLoading,
         settingsSaving,
         settingsError,
-        isDirty,
+        isDirty: JSON.stringify(settings) !== JSON.stringify(originalSettings),
         updateSetting,
         saveSettings,
+        loadSettings,
 
         legalDocs,
-        legalLoading,
+        legalErrors,
         legalSaving,
         loadLegalDoc,
         saveLegalDoc,
 
         auditLog,
         auditLoading,
+        auditError,
         loadAuditLog,
     };
 }

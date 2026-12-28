@@ -1,9 +1,8 @@
-import { db } from "@/lib/firebase";
+import { auth, db } from "@/lib/firebase";
 import {
     doc,
     getDoc,
     setDoc,
-    updateDoc,
     collection,
     addDoc,
     serverTimestamp,
@@ -22,7 +21,20 @@ export interface GlobalSettings {
     platform_fee_percentage: number;
     default_payout_frequency: PayoutFrequency;
     enable_instant_payouts: boolean;
+    platform_name: string;
+    support_email: string;
+    seo_keywords: string[];
 }
+
+export const DEFAULT_SETTINGS: GlobalSettings = {
+    min_payout_val: 100,
+    platform_fee_percentage: 15.0,
+    default_payout_frequency: "bi-weekly",
+    enable_instant_payouts: false,
+    platform_name: "",
+    support_email: "",
+    seo_keywords: [],
+};
 
 export interface LegalDocument {
     content: string; // HTML string
@@ -57,28 +69,8 @@ const AUDIT_COLLECTION = "settings_audit_log";
 
 export const settingsService = {
     async getGlobalSettings(): Promise<GlobalSettings> {
-        try {
-            const ref = doc(db, SETTINGS_COLLECTION, SETTINGS_DOC);
-            const snap = await getDoc(ref);
-            if (snap.exists()) {
-                return snap.data() as GlobalSettings;
-            }
-            // Return defaults if not set yet
-            return {
-                min_payout_val: 100,
-                platform_fee_percentage: 15.0,
-                default_payout_frequency: "bi-weekly",
-                enable_instant_payouts: false,
-            };
-        } catch (e) {
-            console.error("getGlobalSettings error:", e);
-            return {
-                min_payout_val: 100,
-                platform_fee_percentage: 15.0,
-                default_payout_frequency: "bi-weekly",
-                enable_instant_payouts: false,
-            };
-        }
+        const snap = await getDoc(doc(db, SETTINGS_COLLECTION, SETTINGS_DOC));
+        return { ...DEFAULT_SETTINGS, ...snap.data() };
     },
 
     async saveGlobalSettings(
@@ -89,48 +81,31 @@ export const settingsService = {
         await setDoc(ref, settings, { merge: true });
 
         // Write audit log entries for changed fields
-        const fields: (keyof GlobalSettings)[] = [
-            "min_payout_val",
-            "platform_fee_percentage",
-            "default_payout_frequency",
-            "enable_instant_payouts",
-        ];
-
-        for (const field of fields) {
-            if (settings[field] !== oldSettings[field]) {
+        for (const field of Object.keys(DEFAULT_SETTINGS) as (keyof GlobalSettings)[]) {
+            const oldValue = auditValue(oldSettings[field]);
+            const newValue = auditValue(settings[field]);
+            if (newValue !== oldValue) {
                 await addDoc(collection(db, AUDIT_COLLECTION), {
                     action: "updated",
                     field,
-                    old_value: String(oldSettings[field]),
-                    new_value: String(settings[field]),
+                    old_value: oldValue,
+                    new_value: newValue,
                     changed_at: serverTimestamp(),
+                    changed_by: currentAdmin(),
                 });
             }
         }
     },
 
     async getLegalDocument(type: keyof LegalDocuments): Promise<LegalDocument> {
-        try {
-            const ref = doc(db, LEGAL_COLLECTION, type);
-            const snap = await getDoc(ref);
-            if (snap.exists()) {
-                return snap.data() as LegalDocument;
-            }
-            return {
-                content: getDefaultContent(type),
-                updated_at: null,
-                status: "draft",
-                version: "1.0",
-            };
-        } catch (e) {
-            console.error(`getLegalDocument(${type}) error:`, e);
-            return {
-                content: getDefaultContent(type),
-                updated_at: null,
-                status: "draft",
-                version: "1.0",
-            };
-        }
+        const snap = await getDoc(doc(db, LEGAL_COLLECTION, type));
+        if (snap.exists()) return snap.data() as LegalDocument;
+        return {
+            content: getDefaultContent(type),
+            updated_at: null,
+            status: "draft",
+            version: "1.0",
+        };
     },
 
     async saveLegalDocument(
@@ -165,24 +140,22 @@ export const settingsService = {
             old_value: currentVersion,
             new_value: newVersion,
             changed_at: serverTimestamp(),
+            changed_by: currentAdmin(),
         });
     },
 
     async getRecentAuditLog(count = 5): Promise<AuditLogEntry[]> {
-        try {
-            const q = query(
-                collection(db, AUDIT_COLLECTION),
-                orderBy("changed_at", "desc"),
-                limit(count)
-            );
-            const snap = await getDocs(q);
-            return snap.docs.map((d) => ({ id: d.id, ...d.data() } as AuditLogEntry));
-        } catch (e) {
-            console.error("getRecentAuditLog error:", e);
-            return [];
-        }
+        const snap = await getDocs(
+            query(collection(db, AUDIT_COLLECTION), orderBy("changed_at", "desc"), limit(count))
+        );
+        return snap.docs.map((d) => ({ id: d.id, ...d.data() } as AuditLogEntry));
     },
 };
+
+const auditValue = (value: GlobalSettings[keyof GlobalSettings]) =>
+    Array.isArray(value) ? value.join(", ") : String(value);
+
+const currentAdmin = () => auth.currentUser?.displayName || auth.currentUser?.email || "Unknown admin";
 
 function getDefaultContent(type: keyof LegalDocuments): string {
     const titles: Record<keyof LegalDocuments, string> = {

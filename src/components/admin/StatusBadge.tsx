@@ -1,6 +1,6 @@
 import { InvitationStatus } from "@/modules/creators/services/creators.service";
 
-const STATUS_MAP: Record<InvitationStatus, { label: string; dotColor: string; textColor: string; bg: string }> = {
+export const STATUS_MAP: Record<InvitationStatus, { label: string; dotColor: string; textColor: string; bg: string }> = {
     approved: { label: "Active", dotColor: "bg-emerald-400", textColor: "text-emerald-400", bg: "bg-emerald-400/10" },
     pending: { label: "Invited", dotColor: "bg-amber-400", textColor: "text-amber-400", bg: "bg-amber-400/10" },
     rejected: { label: "Rejected", dotColor: "bg-gray-400", textColor: "text-gray-400", bg: "bg-gray-400/10" },
@@ -16,7 +16,7 @@ interface StatusBadgeProps {
 }
 
 export default function StatusBadge({ status }: StatusBadgeProps) {
-    const config = STATUS_MAP[status] ?? STATUS_MAP["not_invited"];
+    const config = STATUS_MAP[status] ?? STATUS_MAP.notInvited;
     return (
         <span className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-medium ${config.bg} ${config.textColor}`}>
             <span className={`w-1.5 h-1.5 rounded-full ${config.dotColor}`} />

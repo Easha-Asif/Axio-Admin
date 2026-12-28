@@ -1,124 +1,87 @@
 "use client";
 
 import { useState } from "react";
-import { useRouter } from "next/navigation";
+import Link from "next/link";
+import { AlertCircle, ArrowRight, Mail, ShieldCheck } from "lucide-react";
 import { useAuth } from "@/modules/auth/hooks/useAuth";
-import AuthHeader from "../AuthHeader";
+import { Spinner } from "../ui/Button";
 import AppButton from "../AppButton";
-import Divider from "../Divider";
-
+import AuthShell, { AUTH_CARD, AUTH_INPUT } from "./AuthShell";
 
 export default function LoginForm() {
-    const router = useRouter();
-    const { login, loading } = useAuth();
-
-    const onForgotPassword = async () => {
-        router.push("/forgot-password");
-    }
-
+    const { login, loading, error } = useAuth();
     const [email, setEmail] = useState("");
     const [password, setPassword] = useState("");
 
-    const handleLogin = () => {
+    const handleLogin = (e: React.FormEvent) => {
+        e.preventDefault();
         login(email, password);
     };
 
     return (
-        <div className="min-w-screen min-h-screen bg-[#141433] flex flex-col items-center justify-center p-6">
-
-            <AuthHeader />
-
-            <div className="mb-[24px] inline-block px-4 py-[6px] rounded-full bg-white text-[10px] font-medium uppercase tracking-[1px] text-[#3C83F6]">
+        <AuthShell badges>
+            <span className="mb-6 rounded-full bg-white px-4 py-[6px] text-[12px] leading-[16px] font-bold tracking-[0.05em] text-[#3C83F6] uppercase">
                 Admin Access Only
-            </div>
+            </span>
+            <h1 className="text-center text-[26px] leading-[40px] font-bold text-white sm:text-[32px]">Secure Admin Portal</h1>
+            <p className="mt-3 mb-8 text-center text-[14px] leading-[20px] text-gray-400">
+                Enter your credentials to access the management suite.
+            </p>
 
-            <div className="text-center mx-[54px] mb-[33px]">
-                <h1 className="text-white text-[30px] font-semibold mb-[6px]">Secure Admin Portal</h1>
-                <p className="text-sm text-gray-400">
-                    Enter your credentials to access the management suite.
-                </p>
-            </div>
+            <form onSubmit={handleLogin} className={`relative p-6 sm:p-8 ${AUTH_CARD}`}>
+                <span className="absolute -top-[13px] right-6 hidden items-center gap-1.5 rounded-full border border-[#2a2a4a] bg-[#1b1b3a] px-3 text-[10px] leading-[23px] font-semibold text-emerald-400 uppercase sm:flex">
+                    <ShieldCheck size={13} />
+                    Role-based access enabled
+                </span>
 
-            <div className="relative flex flex-col items-center justify-center mb-[40px]">
+                <label htmlFor="email" className="mb-2 flex items-center justify-between text-[14px] leading-[20px] font-medium text-gray-300">
+                    Email Address
+                    <Mail size={14} className="text-gray-500" />
+                </label>
+                <input
+                    id="email"
+                    type="email"
+                    autoComplete="username"
+                    placeholder="admin@creatorplatform.com"
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    className={`${AUTH_INPUT} border-[#333]`}
+                />
 
+                <label htmlFor="password" className="mt-6 mb-2 block text-[14px] leading-[20px] font-medium text-gray-300">Password</label>
+                {error && !loading && (
+                    <p role="alert" className="mb-2 flex items-center gap-2 text-[12px] leading-[16px] text-red-400">
+                        <AlertCircle size={16} className="shrink-0" />
+                        {error}
+                    </p>
+                )}
+                <input
+                    id="password"
+                    type="password"
+                    autoComplete="current-password"
+                    placeholder="••••••••••••"
+                    value={password}
+                    aria-invalid={!!error}
+                    onChange={(e) => setPassword(e.target.value)}
+                    className={`${AUTH_INPUT} ${error && !loading ? "border-red-500" : "border-[#333]"}`}
+                />
 
-                <div className="w-full min-w-[440px] bg-[#1b1b3a] border border-[#2a2a2a] rounded-2xl py-10 shadow-2xl space-y-5 mx-auto">
+                <AppButton
+                    type="submit"
+                    className="mt-6 !h-[56px] !rounded-[8px]"
+                    loading={loading}
+                    loadingText={<><Spinner className="size-[18px]" />Signing in...</>}
+                    disabled={!email || !password}
+                >
+                    Sign In to Dashboard
+                    <ArrowRight size={18} />
+                </AppButton>
 
-                    {/* Email Field */}
-                    <div className="mx-10">
-                        <label className="block text-xs font-medium text-gray-400 mb-2">Email Address</label>
-
-                        <input
-                            type="email"
-                            placeholder="name@company.com"
-                            className="w-full bg-[#25254d] border border-[#333] rounded-lg py-3 px-4 text-white placeholder-[#6B7280] focus:outline-none focus:border-blue-500 transition-colors"
-                            onChange={(e) => setEmail(e.target.value)}
-                        />
-
-                    </div>
-
-                    {/* Password Field */}
-                    <div className="mx-10">
-                        <div className="flex justify-between mb-2">
-                            <label className="text-xs font-medium text-gray-400">Password</label>
-                        </div>
-                        <div className="relative">
-                            <input
-                                type="password"
-                                placeholder="••••••••"
-                                className="w-full bg-[#25254d] border border-[#333] rounded-lg py-3 px-4 text-white placeholder-[#6B7280] focus:outline-none focus:border-blue-500 transition-colors"
-                                onChange={(e) => setPassword(e.target.value)}
-                            />
-                        </div>
-                    </div>
-
-                    {/* Sign In Button */}
-                    <div className="mx-10 mt-6">
-                        <AppButton
-                            onClick={handleLogin}
-                            disabled={(!email || !password || loading)}
-                            cursor={(email && password || loading) ? "pointer" : "not-allowed"}
-                        >
-                            {loading ? "Signin in..." : "Sign In to Dashboard"}
-                        </AppButton>
-                    </div>
-
-                    <div className="mx-10 mt-6 flex justify-between items-center">
-                        <button
-                            onClick={onForgotPassword}
-                            className="text-xs text-blue-500 hover:underline">
-                            Forgot password?
-                        </button>
-                        <div className="flex items-center gap-2 text-xs text-gray-400">
-                            <div className="font-medium">System Status:</div>
-                            <div className="text-green-500 tracking-wider">Operational</div>
-                        </div>
-                    </div>
-
-
+                <div className="mt-8 flex flex-wrap items-center justify-between gap-2 text-[12px] leading-[16px]">
+                    <Link href="/forgot-password" className="text-blue-500 hover:underline">Forgot password?</Link>
+                    <span className="text-gray-400">System Status: <span className="text-green-500">Operational</span></span>
                 </div>
-
-                {/* Footer Info */}
-
-
-                {/* Bottom Links */}
-                {/* <div className="mt-auto py-6 flex justify-center gap-6 text-[11px] text-gray-500 uppercase tracking-widest">
-                    <a href="#" className="hover:text-white">Terms of Service</a>
-                    <a href="#" className="hover:text-white">Privacy Policy</a>
-                    <a href="#" className="hover:text-white">Security</a>
-                </div> */}
-            </div>
-
-            {/* --- FOOTER START --- */}
-            <footer className="absolute bottom-8 w-full flex justify-center px-10">
-                <div className="flex flex-col justify-between items-center w-full text-[11px] text-gray-500 uppercase tracking-widest">
-                    <Divider color="white" opacity={0.1} />
-                    <div className="mt-6">
-                        © 2024 CreatorPlatform Inc. Administrative Terminal v2.4.0. All access is logged and monitored.
-                    </div>
-                </div>
-            </footer>
-            {/* --- FOOTER END --- */}
-        </div >
+            </form>
+        </AuthShell>
     );
 }

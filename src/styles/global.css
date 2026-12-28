@@ -13,6 +13,92 @@ body {
     padding: 0;
 }
 
+/* Dark native controls: scrollbars, dropdown lists and date pickers, mainly on Windows. */
+html {
+    color-scheme: dark;
+}
+
+* {
+    scrollbar-width: thin;
+    scrollbar-color: #2e3a4e transparent;
+}
+
+/* iPhones zoom the page when a focused field has text smaller than 16px. */
+@media (pointer: coarse) {
+    input,
+    select,
+    textarea {
+        font-size: 16px;
+    }
+}
+
+/* DataTable on phones: each row is a card, each cell a "label: value" line. */
+@media (width < 48rem) {
+    .data-table {
+        display: block;
+        min-width: 0 !important;
+    }
+    .data-table thead {
+        display: none;
+    }
+    .data-table tbody,
+    .data-table tr {
+        display: block;
+    }
+    .data-table tr {
+        padding: 16px;
+    }
+    .data-table td:not([colspan]) {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 16px;
+        height: auto;
+        min-height: 36px;
+        padding: 0;
+        text-align: right;
+    }
+    .data-table td:first-child:not([colspan]) {
+        display: block;
+        min-height: 52px;
+        padding-bottom: 12px;
+        text-align: left;
+    }
+    .data-table td:not(:first-child) > * {
+        min-width: 0;
+        margin-inline: auto 0;
+    }
+    .data-table td:not(:first-child)::before {
+        flex-shrink: 0;
+        color: #9ca3af;
+        font-size: 12px;
+        font-style: normal;
+        font-weight: 500;
+    }
+    .data-table td:nth-child(2)::before { content: var(--label-2); }
+    .data-table td:nth-child(3)::before { content: var(--label-3); }
+    .data-table td:nth-child(4)::before { content: var(--label-4); }
+    .data-table td:nth-child(5)::before { content: var(--label-5); }
+    .data-table td:nth-child(6)::before { content: var(--label-6); }
+    .data-table td:nth-child(7)::before { content: var(--label-7); }
+
+    /* No action available for this row. */
+    .data-table td:has(> div:empty) {
+        display: none;
+    }
+}
+
+/* Tablets and small laptops: the table scrolls, its action column stays in view. */
+@media (48rem <= width < 88rem) {
+    .data-table th:last-child,
+    .data-table td:last-child:not([colspan]) {
+        position: sticky;
+        right: 0;
+        background-color: #131b2e;
+        box-shadow: -12px 0 12px -8px rgb(13 17 23 / 0.5);
+    }
+}
+
 /* Custom Utilities */
 @layer utilities {
     .bg-custom-dark-gradient {

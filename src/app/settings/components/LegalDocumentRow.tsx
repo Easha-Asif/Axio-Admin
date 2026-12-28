@@ -1,78 +1,53 @@
-import { LegalDocuments } from "@/modules/settings/services/settings.service";
-// ── Legal Document Row ─────────────────────────────────────────────────────
-const IconDoc = () => (
-    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-        <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" /><polyline points="14 2 14 8 20 8" />
-    </svg>
-);
+import { ExternalLink, FileText } from "lucide-react";
+import { Button } from "@/components/ui/Button";
+import { Skeleton, SkeletonButton } from "@/components/ui/Skeleton";
+import { formatDate } from "@/lib/format";
+import { LegalDocument } from "@/modules/settings/services/settings.service";
 
-const IconExternalLink = () => (
-    <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-        <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" />
-        <polyline points="15 3 21 3 21 9" /><line x1="10" y1="14" x2="21" y2="3" />
-    </svg>
-);
-
-
-type LegalType = keyof LegalDocuments;
-
-export function LegalRow({
-    label,
-    subtitle,
-    type,
-    status,
-    onEdit,
-}: {
+export function LegalRow({ label, slug, document, error, onEdit, onRetry }: {
     label: string;
-    subtitle: string;
-    type: LegalType;
-    status?: "draft" | "published";
-    onPreview: (type: LegalType) => void;
-    onEdit: (type: LegalType) => void;
+    /** Public page path segment, such as "privacy-policy". */
+    slug: string;
+    /** Undefined while loading. */
+    document?: LegalDocument;
+    error?: string;
+    onEdit: () => void;
+    onRetry: () => void;
 }) {
-    const isDraft = !status || status === "draft";
-
+    const draft = document?.status !== "published";
     return (
-        <div className="flex items-center justify-between py-3.5 border-b border-[#1E2433] last:border-b-0">
-            <div className="flex items-center gap-3">
-                <div className="w-8 h-8 rounded-lg bg-[#0D1117] border border-[#1E2433] flex items-center justify-center text-[#4B5563]">
-                    <IconDoc />
-                </div>
-                <div>
-                    <p className="text-white text-[13px] font-medium">{label}</p>
-                    <p className="text-[#4B5563] text-[11px]">{subtitle}</p>
+        <div className="flex min-h-[89px] flex-wrap items-center justify-between gap-3 border-b border-[#1E2433] px-4 py-4 last:border-b-0 sm:px-6">
+            <div className="flex min-w-0 items-center gap-4">
+                <span className="flex size-[40px] shrink-0 items-center justify-center rounded-[8px] bg-[#1E2433] text-[#9CA3AF]">
+                    <FileText size={18} />
+                </span>
+                <div className="min-w-0">
+                    <p className="text-[16px] leading-[24px] font-semibold text-white">{label}</p>
+                    <div className="flex h-[16px] items-center text-[12px] text-[#9CA3AF]">
+                        {document
+                            ? draft ? `Draft version ${document.version ?? "1.0"}` : `Last updated: ${formatDate(document.updated_at)}`
+                            : error
+                                ? <span className="truncate text-red-400" title={error}>Couldn&apos;t load this document</span>
+                                : <Skeleton strong className="h-[10px] w-[148px]" />}
+                    </div>
                 </div>
             </div>
             <div className="flex items-center gap-2">
                 <a
-                    href={`/legal/${type.replace(/_/g, "-")}`}
+                    href={`/legal/${slug}`}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[#1E2433] text-[#6B7280] text-[11px] hover:text-white hover:border-[#374151] transition-colors"
+                    className="inline-flex h-[30px] items-center gap-2 rounded-[8px] border border-[#1E2433] px-3 text-[12px] font-semibold text-[#D1D5DB] transition-colors hover:border-[#2E3A4E] hover:text-white"
                 >
-                    <IconExternalLink />
+                    <ExternalLink size={13} />
                     Preview
                 </a>
-                {isDraft ? (
-                    <button
-                        onClick={() => onEdit(type)}
-                        className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-[11px] font-medium transition-colors"
-                    >
-                        Edit
-                    </button>
-                ) : (
-                    <button
-                        onClick={() => onEdit(type)}
-                        className="px-3 py-1.5 rounded-lg border border-[#1E2433] text-[#9CA3AF] hover:text-white text-[11px] transition-colors"
-                    >
-                        Edit
-                    </button>
-                )}
-                {isDraft && (
-                    <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-amber-500/10 text-amber-400">
-                        DRAFT
-                    </span>
-                )}
+                {document
+                    // Publish opens the editor, so nothing goes live without a last look.
+                    ? <Button size="sm" className="w-[68px]" onClick={onEdit}>{draft ? "Publish" : "Edit"}</Button>
+                    : error
+                        ? <Button size="sm" className="w-[68px]" variant="secondary" onClick={onRetry}>Retry</Button>
+                        : <SkeletonButton className="h-[30px] w-[68px]" icon={false} label="w-[28px]" />}
             </div>
         </div>
     );

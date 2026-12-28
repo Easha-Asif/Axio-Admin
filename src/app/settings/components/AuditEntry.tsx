@@ -1,36 +1,39 @@
+import { Skeleton } from "@/components/ui/Skeleton";
+import { auditTitle, auditValue, timeAgo } from "@/modules/settings/audit";
+import { AuditLogEntry } from "@/modules/settings/services/settings.service";
 
-const IconClock = () => (
-    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-        <circle cx="12" cy="12" r="10" /><polyline points="12 6 12 12 16 14" />
-    </svg>
-);
-// ── Audit Entry ────────────────────────────────────────────────────────────
-
-export function AuditEntry({ entry }: { entry: { action: string; field: string; old_value: string; new_value: string; changed_at: any } }) {
-    const fieldLabel = entry.field.replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
-    const timeStr = entry.changed_at?.toDate
-        ? entry.changed_at.toDate().toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })
-        : "Just now";
-
+function TimelineItem({ children }: { children: React.ReactNode }) {
     return (
-        <div className="flex items-start gap-3 py-3 border-b border-[#1E2433] last:border-b-0">
-            <div className="w-1.5 h-1.5 rounded-full bg-blue-500 mt-1.5 flex-shrink-0" />
-            <div className="flex-1 min-w-0">
-                <p className="text-white text-[12px] font-medium">
-                    {fieldLabel}{" "}
-                    <span className="font-normal text-[#6B7280]">{entry.action}</span>
+        <li className="relative pb-6 pl-6 last:pb-0">
+            <span className="absolute top-[14px] bottom-0 left-[3.5px] w-px bg-[#1E2433]" />
+            <span className="absolute top-[6px] left-0 size-[8px] rounded-full bg-blue-500" />
+            {children}
+        </li>
+    );
+}
+
+export function AuditEntry({ entry }: { entry: AuditLogEntry }) {
+    return (
+        <TimelineItem>
+            <p className="text-[12px] leading-[16px] font-bold text-white">{auditTitle(entry)}</p>
+            <p className="text-[10px] leading-[15px] break-words text-[#9CA3AF]">
+                {timeAgo(entry.changed_at)}{entry.changed_by ? ` • ${entry.changed_by}` : ""}
+            </p>
+            {entry.old_value !== entry.new_value && (
+                <p className="mt-1 rounded-[4px] bg-[#0D1117] px-1.5 py-1.5 text-[10px] leading-[15px] break-words text-[#9CA3AF]">
+                    {auditValue(entry, entry.old_value)} → <span className="text-emerald-400">{auditValue(entry, entry.new_value)}</span>
                 </p>
-                {entry.old_value !== entry.new_value && (
-                    <p className="text-[11px] text-[#4B5563] mt-0.5">
-                        <span className="text-red-400/70">{entry.old_value}</span>
-                        {" → "}
-                        <span className="text-emerald-400/80">{entry.new_value}</span>
-                    </p>
-                )}
-                <p className="text-[10px] text-[#374151] mt-0.5 flex items-center gap-1">
-                    <IconClock /> {timeStr}
-                </p>
-            </div>
-        </div>
+            )}
+        </TimelineItem>
+    );
+}
+
+export function AuditEntrySkeleton({ i }: { i: number }) {
+    return (
+        <TimelineItem>
+            <Skeleton strong className={`mt-[1px] h-[12px] ${["w-[164px]", "w-[142px]", "w-[176px]"][i % 3]}`} />
+            <Skeleton strong className={`mt-[7px] h-[9px] ${["w-[126px]", "w-[104px]", "w-[118px]"][i % 3]}`} />
+            <Skeleton strong className="mt-[6px] h-[27px] w-full rounded-[4px]" />
+        </TimelineItem>
     );
 }

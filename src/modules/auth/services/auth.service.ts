@@ -12,6 +12,9 @@ import { doc, getDoc, collection, addDoc, serverTimestamp, deleteDoc, setDoc, qu
 import { toast } from "react-hot-toast";
 
 export const authService = {
+    /** True while the admin is logging out on purpose, so it isn't reported as an expired session. */
+    loggingOut: false,
+
     showError(msg: string) {
         toast.error(msg);
         throw new Error(msg);
@@ -19,6 +22,7 @@ export const authService = {
 
     async login(credentials: any) {
         try {
+            this.loggingOut = false;
             const { email, password } = credentials;
             const userEmail = email.trim().toLowerCase();
             // 1. Firebase Auth Sign In
@@ -31,12 +35,10 @@ export const authService = {
             const firebaseUser = userCredential.user;
 
             if (!firebaseUser) this.showError("Login failed");
-            console.log(firebaseUser.uid);
 
             // 2. Validate User in Firestore (Equivalent to __validateUserForLogin)
             const userDocRef = doc(db, "user", firebaseUser.uid);
             const userDoc = await getDoc(userDocRef);
-            console.log("userDocRef", userDocRef, "userDoc.data()", userDoc.data());
 
             if (!userDoc.exists()) {
                 await signOut(auth);
@@ -128,7 +130,16 @@ export const authService = {
     },
 
     async logout() {
-        await signOut(auth);
+        // The cookie is httpOnly, so only the server can clear it.
+        const res = await fetch("/api/auth/session", { method: "DELETE" });
+        if (!res.ok) throw new Error("Failed to clear session cookie");
+        this.loggingOut = true;
+        try {
+            await signOut(auth);
+        } catch (e) {
+            this.loggingOut = false;
+            throw e;
+        }
     },
 
     async validateAdminEmail(email: string) {

@@ -1,186 +1,108 @@
-
-
 "use client";
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
+import Link from "next/link";
+import toast from "react-hot-toast";
+import { Download, UserPlus } from "lucide-react";
 import AdminLayout from "@/components/admin/AdminLayout";
+import DataTable, { CARD, EmptyRow } from "@/components/admin/DataTable";
+import PageHeader from "@/components/admin/PageHeader";
 import Pagination from "@/components/admin/Pagination";
+import { STATUS_MAP } from "@/components/admin/StatusBadge";
+import CreatorRow, { CreatorRowSkeleton } from "@/components/creator/creatorrow";
+import { Button } from "@/components/ui/Button";
+import { ErrorBanner, refreshingClass, Updating } from "@/components/ui/LoadState";
+import { Skeleton } from "@/components/ui/Skeleton";
+import { downloadCsv } from "@/lib/csv";
+import { formatDate } from "@/lib/format";
 import { useCreators } from "@/modules/creators/hooks/useCreators";
-import { useRouter } from "next/navigation";
-import CreatorRow from "@/components/creator/creatorrow";
+import { creatorsService } from "@/modules/creators/services/creators.service";
 
 const PAGE_SIZE = 15;
 
+const COLUMNS = [
+    { label: "Creator", width: "w-[36%]" },
+    { label: "Status", width: "w-[19%]" },
+    { label: "Join Date", width: "w-[19%]" },
+    { label: "Actions", width: "w-[26%]", align: "right" as const },
+];
+
 export default function CreatorsPage() {
-    const {
-        creators,
-        loading,
-        error,
-        total,
-        currentPage,
-        totalPages,
-        hasPrev,
-        hasNext,
-        loadFirstPage,
-        nextPage,
-        prevPage,
-    } = useCreators(PAGE_SIZE);
+    const { creators, setStatus, loading, error, retry, total, currentPage, totalPages, reachablePages, goToPage } = useCreators(PAGE_SIZE);
+    const [exporting, setExporting] = useState(false);
+    const initial = !creators && !error;
+    const refreshing = loading && !!creators;
 
-    const router = useRouter();
-
-    // 👇 Local state for optimistic UI updates
-    const [localCreators, setLocalCreators] = useState(creators);
-
-    // Sync hook data -> local state
-    useEffect(() => {
-        setLocalCreators(creators);
-    }, [creators]);
-
-    useEffect(() => {
-        loadFirstPage();
-    }, []);
-
-    const gotoInviteScreen = () => {
-        router.push("/creators/invite");
-    };
-
-    // 👇 This is the ONLY addition: update row state from child
-    const handleStatusUpdated = (creatorId: string, status: any) => {
-        setLocalCreators((prev) =>
-            prev.map((c) =>
-                c.id === creatorId
-                    ? { ...c, invitation_status: status }
-                    : c
-            )
-        );
+    const exportCsv = async () => {
+        setExporting(true);
+        try {
+            const all = await creatorsService.getAllCreators();
+            downloadCsv("creators", [
+                ["Name", "Email", "Handle", "Status", "Join Date"],
+                ...all.map((c) => [
+                    c.name, c.email, c.handle, (STATUS_MAP[c.invitation_status] ?? STATUS_MAP.notInvited).label, formatDate(c.created_at),
+                ]),
+            ]);
+        } catch (e) {
+            console.error("Creators export failed:", e);
+            toast.error("Failed to export creators");
+        } finally {
+            setExporting(false);
+        }
     };
 
     return (
-        <AdminLayout title="Creator">
-            {/* Page Header */}
-            <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3 mb-6">
-                <div>
-                    <h2 className="text-white text-[22px] font-bold">
-                        Creators Lists
-                    </h2>
-                    <p className="text-[#6B7280] text-[13px] mt-0.5">
+        <AdminLayout title="Creators">
+            <PageHeader
+                title={<span className="flex flex-wrap items-center gap-x-4">Creators Lists<Updating show={refreshing} /></span>}
+                subtitle={
+                    <>
                         Manage and monitor{" "}
-                        <span className="text-white font-medium">
-                            {total.toLocaleString()}
-                        </span>{" "}
+                        {creators
+                            ? total.toLocaleString("en-US")
+                            : initial && <Skeleton className="!inline-block h-[11px] w-[36px] align-middle" />}{" "}
                         platform creators and their monetization status.
-                    </p>
-                </div>
+                    </>
+                }
+            >
+                <Link href="/creators/invite" className="inline-flex h-[44px] items-center gap-2.5 rounded-[8px] bg-blue-600 px-4 text-[14px] font-semibold text-white transition-colors hover:bg-blue-500">
+                    <UserPlus size={16} />
+                    Invite Creator
+                </Link>
+                <Button variant="secondary" icon={<Download size={16} />} busy={exporting} onClick={exportCsv}>Export CSV</Button>
+            </PageHeader>
 
-                <div className="flex items-center gap-2">
-                    <button
-                        onClick={gotoInviteScreen}
-                        className="flex items-center gap-2 px-4 py-2.5 bg-blue-600 hover:bg-blue-500 text-white text-[13px] font-medium rounded-xl transition-colors"
-                    >
-                        Invite Creator
-                    </button>
+            <ErrorBanner message={error} onRetry={retry} />
 
-                    <button className="flex items-center gap-2 px-4 py-2.5 bg-[#131B2E] border border-[#1E2433] text-[#9CA3AF] hover:text-white text-[13px] font-medium rounded-xl transition-all">
-                        Export CSV
-                    </button>
-                </div>
-            </div>
-
-            {/* Error */}
-            {error && (
-                <div className="mb-4 p-3 bg-red-500/10 border border-red-500/30 rounded-xl text-red-400 text-[13px] flex items-center gap-2">
-                    {error}
-                    <button
-                        onClick={loadFirstPage}
-                        className="ml-auto underline text-[11px]"
-                    >
-                        Retry
-                    </button>
-                </div>
-            )}
-
-            {/* Table */}
-            <div className="bg-[#131B2E] border border-[#1E2433] rounded-xl overflow-hidden">
-                <div className="overflow-x-auto">
-                    <table className="w-full">
-                        <thead>
-                            <tr className="border-b border-[#1E2433]">
-                                {[
-                                    "Creator",
-                                    "Status",
-                                    "Join Date",
-                                    "Actions",
-                                ].map((h) => (
-                                    <th
-                                        key={h}
-                                        className="text-left px-5 py-3.5 text-[10px] font-semibold text-[#4B5563] uppercase tracking-widest"
-                                    >
-                                        {h}
-                                    </th>
-                                ))}
-                            </tr>
-                        </thead>
-
-                        <tbody>
-                            {loading ? (
-                                Array.from({ length: PAGE_SIZE }).map(
-                                    (_, i) => (
-                                        <tr
-                                            key={i}
-                                            className="border-b border-[#1E2433]"
-                                        >
-                                            {Array.from({
-                                                length: 4,
-                                            }).map((__, j) => (
-                                                <td
-                                                    key={j}
-                                                    className="px-5 py-4"
-                                                >
-                                                    <div className="h-4 bg-[#1E2433] rounded animate-pulse" />
-                                                </td>
-                                            ))}
-                                        </tr>
-                                    )
-                                )
-                            ) : localCreators.length === 0 ? (
-                                <tr>
-                                    <td
-                                        colSpan={4}
-                                        className="px-5 py-12 text-center text-[#4B5563]"
-                                    >
-                                        No creators found
-                                    </td>
-                                </tr>
+            {(initial || creators) && (
+                <div className={CARD}>
+                    <div className={refreshingClass(refreshing)}>
+                        <DataTable columns={COLUMNS} minWidth={860}>
+                            {!creators ? (
+                                [0, 1, 2, 3, 4, 5].map((i) => <CreatorRowSkeleton key={i} i={i} />)
+                            ) : creators.length === 0 ? (
+                                <EmptyRow colSpan={4}>No creators found</EmptyRow>
                             ) : (
-                                localCreators.map((creator) => (
-                                    <CreatorRow
-                                        key={creator.id}
-                                        creator={creator}
-                                        onStatusUpdated={handleStatusUpdated}
-                                    />
+                                creators.map((creator) => (
+                                    <CreatorRow key={creator.id} creator={creator} onStatusUpdated={setStatus} />
                                 ))
                             )}
-                        </tbody>
-                    </table>
-                </div>
-
-                {/* Pagination */}
-                {!loading && localCreators.length > 0 && (
-                    <div className="px-5 py-4">
+                        </DataTable>
+                    </div>
+                    {!!creators?.length && (
                         <Pagination
                             currentPage={currentPage}
                             totalPages={totalPages}
+                            reachablePages={reachablePages}
                             total={total}
                             pageSize={PAGE_SIZE}
-                            hasPrev={hasPrev}
-                            hasNext={hasNext}
-                            onPrev={prevPage}
-                            onNext={nextPage}
+                            onPage={goToPage}
                             loading={loading}
+                            noun="creators"
                         />
-                    </div>
-                )}
-            </div>
+                    )}
+                </div>
+            )}
         </AdminLayout>
     );
 }

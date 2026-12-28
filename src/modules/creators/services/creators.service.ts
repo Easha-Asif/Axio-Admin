@@ -1,4 +1,5 @@
 import { db } from "@/lib/firebase";
+import { getSessionToken } from "@/modules/auth/session";
 import {
     collection,
     query,
@@ -15,8 +16,10 @@ import {
     startAfter,
     getCountFromServer,
     DocumentSnapshot,
+    QueryConstraint,
 } from "firebase/firestore";
 import { toast } from "react-hot-toast";
+import { toDate } from "@/lib/format";
 import { invitationService } from "./invitation.service";
 
 export type InvitationStatus =
@@ -50,7 +53,34 @@ export interface Creator {
     selected_subscription_plan?: string;
     type: UserType;
     invitation_status: InvitationStatus;
+    /** Tier value chosen on the invite form. Missing on older invitations. */
+    monetization_tier?: string;
     categories: Category[];
+}
+
+export interface RecentInvitation extends Creator {
+    sent_at: any;
+    expired: boolean;
+}
+
+export interface SignupRecord {
+    created_at: any;
+    invitation_status: InvitationStatus;
+}
+
+export interface DashboardStats {
+    totalCreators: number;
+    totalViewers: number;
+    totalRevenue: number;
+    pendingApprovals: number;
+    /** Percent change over the selected window; null when it can't be worked out. */
+    trends: { creators: number | null; viewers: number | null; revenue: number | null };
+}
+
+/** Growth from the count before the window to the count now. */
+function growth(total: number, added: number): number | null {
+    const before = total - added;
+    return before > 0 ? (added / before) * 100 : null;
 }
 
 export interface MonetizationTier {
@@ -137,9 +167,12 @@ async function sendInvitationEmail(
     token: string,
     personalMessage: string
 ): Promise<void> {
+    // Refreshed automatically when expired, unlike the session cookie.
+    const idToken = await getSessionToken();
+
     const res = await fetch("/api/invite/send", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${idToken}` },
         body: JSON.stringify({ email, otp, token, personalMessage }),
     });
 
@@ -231,7 +264,8 @@ export const creatorsService = {
 
     async inviteCreator(
         email: string,
-        personalMessage: string = "Hi there! We'd love to have you on the platform."
+        personalMessage: string = "Hi there! We'd love to have you on the platform.",
+        monetizationTier: string = MONETIZATION_TIERS[0].value
     ): Promise<void> {
         const normalizedEmail = email.trim().toLowerCase();
         let newlyCreatedUserId: string | null = null;
@@ -264,6 +298,7 @@ export const creatorsService = {
                 // All other statuses (rejected, inactive, blocked, notInvited) → re-invite allowed.
                 await updateDoc(existingSnap.docs[0].ref, {
                     invitation_status: "pending",
+                    monetization_tier: monetizationTier,
                     updated_at: serverTimestamp(),
                 });
 
@@ -278,6 +313,7 @@ export const creatorsService = {
                     profile_url: "",
                     type: "creator",
                     invitation_status: "pending",
+                    monetization_tier: monetizationTier,
                     categories: [],
                     created_at: serverTimestamp(),
                     updated_at: serverTimestamp(),
@@ -297,7 +333,7 @@ export const creatorsService = {
             // ── 3. Send the email ──────────────────────────────────────────
             await sendInvitationEmail(normalizedEmail, otp, token, personalMessage);
 
-            toast.success(`Invitation sent to ${normalizedEmail}`);
+            toast.success("Invitation sent successfully!");
         } catch (e: any) {
             // Roll back the user doc only if we created it in this call.
             // Never delete a pre-existing user doc.
@@ -395,103 +431,101 @@ export const creatorsService = {
         }
     },
 
-    async getDashboardStats(): Promise<{
-        totalCreators: number;
-        totalViewers: number;
-        totalRevenue: number;
-        pendingApprovals: number;
-    }> {
-        try {
-            const usersRef = collection(db, "user");
+    /** Every creator, newest first. Used by the CSV export. */
+    async getAllCreators(): Promise<Creator[]> {
+        const snap = await getDocs(
+            query(collection(db, "user"), where("type", "==", "creator"), orderBy("created_at", "desc"))
+        );
+        return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Creator, "id">) }));
+    },
 
-            const [creatorsSnap, viewersSnap, pendingSnap] = await Promise.all([
-                getCountFromServer(
-                    query(usersRef, where("type", "==", "creator"))
-                ),
-                getCountFromServer(
-                    query(usersRef, where("type", "==", "visitor"))
-                ),
-                getCountFromServer(
-                    query(
-                        usersRef,
-                        where("invitation_status", "==", "pending")
-                    )
-                ),
-            ]);
-
-            const paymentsRef = collection(db, "payments");
-            const completedPaymentsSnap = await getDocs(
-                query(paymentsRef, where("status", "==", "paid"))
-            );
-
-            let totalRevenue = 0;
-            completedPaymentsSnap.forEach((d) => {
-                totalRevenue += d.data().amount || 0;
+    async getDashboardStats(since: Date): Promise<DashboardStats> {
+        const usersRef = collection(db, "user");
+        const count = async (...filters: QueryConstraint[]) =>
+            (await getCountFromServer(query(usersRef, ...filters))).data().count;
+        const ofType = (type: UserType) => where("type", "==", type);
+        // A missing trend is not worth failing the whole dashboard for.
+        const added = (type: UserType) =>
+            count(ofType(type), where("created_at", ">=", since), orderBy("created_at", "desc")).catch((e) => {
+                console.error(`Trend for ${type} unavailable:`, e);
+                return null;
             });
 
-            return {
-                totalCreators: creatorsSnap.data().count,
-                totalViewers: viewersSnap.data().count,
-                totalRevenue,
-                pendingApprovals: pendingSnap.data().count,
-            };
-        } catch (e: any) {
-            console.error("Stats fetch error:", e);
-            return {
-                totalCreators: 0,
-                totalViewers: 0,
-                totalRevenue: 0,
-                pendingApprovals: 0,
-            };
-        }
+        const [totalCreators, totalViewers, pendingApprovals, newCreators, newViewers, payments] = await Promise.all([
+            count(ofType("creator")),
+            count(ofType("visitor")),
+            count(where("invitation_status", "==", "pending")),
+            added("creator"),
+            added("visitor"),
+            getDocs(query(collection(db, "payments"), where("status", "==", "paid"))),
+        ]);
+
+        const previousStart = new Date(2 * since.getTime() - Date.now());
+        let totalRevenue = 0;
+        let current = 0;
+        let previous = 0;
+        payments.forEach((d) => {
+            const { amount = 0, created_at } = d.data();
+            totalRevenue += amount;
+            const date = toDate(created_at);
+            if (date && date >= since) current += amount;
+            else if (date && date >= previousStart) previous += amount;
+        });
+
+        return {
+            totalCreators,
+            totalViewers,
+            totalRevenue,
+            pendingApprovals,
+            trends: {
+                creators: newCreators === null ? null : growth(totalCreators, newCreators),
+                viewers: newViewers === null ? null : growth(totalViewers, newViewers),
+                revenue: previous > 0 ? ((current - previous) / previous) * 100 : null,
+            },
+        };
     },
 
     async getRecentCreatorSignups(count = 5): Promise<Creator[]> {
-        try {
-            const usersRef = collection(db, "user");
-            const q = query(
-                usersRef,
-                where("type", "==", "creator"),
-                orderBy("created_at", "desc"),
-                limit(count)
-            );
-            const snap = await getDocs(q);
-            let creators: Creator[] = snap.docs.map((d) => ({
-                id: d.id,
-                ...(d.data() as Omit<Creator, "id">),
-            }));
-            creators = await hydrateCategories(creators);
-            return creators;
-        } catch (e: any) {
-            console.error("Recent signups error:", e);
-            return [];
-        }
+        const snap = await getDocs(
+            query(collection(db, "user"), where("type", "==", "creator"), orderBy("created_at", "desc"), limit(count))
+        );
+        return hydrateCategories(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Creator, "id">) })));
     },
 
-    async getRecentInvitations(count = 5): Promise<Creator[]> {
-        try {
-            const usersRef = collection(db, "user");
-            const q = query(
-                usersRef,
+    /** Sign-ups since a date, for the growth chart. */
+    async getSignupsSince(since: Date): Promise<SignupRecord[]> {
+        const snap = await getDocs(
+            query(
+                collection(db, "user"),
                 where("type", "==", "creator"),
-                where("invitation_status", "in", [
-                    "pending",
-                    "approved",
-                    "rejected",
-                ]),
+                where("created_at", ">=", since),
+                orderBy("created_at", "desc")
+            )
+        );
+        return snap.docs.map((d) => d.data() as SignupRecord);
+    },
+
+    async getRecentInvitations(count = 5): Promise<RecentInvitation[]> {
+        const snap = await getDocs(
+            query(
+                collection(db, "user"),
+                where("type", "==", "creator"),
+                where("invitation_status", "in", ["pending", "approved", "rejected"]),
                 orderBy("updated_at", "desc"),
                 limit(count)
-            );
-            const snap = await getDocs(q);
-            let creators: Creator[] = snap.docs.map((d) => ({
-                id: d.id,
-                ...(d.data() as Omit<Creator, "id">),
-            }));
-            creators = await hydrateCategories(creators);
-            return creators;
-        } catch (e: any) {
-            console.error("Recent invitations error:", e);
-            return [];
-        }
+            )
+        );
+        const creators = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Creator, "id">) }));
+        const sent = await invitationService.getInvitationDates(creators.map((c) => c.id));
+
+        return creators.map((creator) => {
+            const invitation = sent.get(creator.id);
+            const expiry = toDate(invitation?.expiry);
+            return {
+                ...creator,
+                sent_at: invitation?.updated_at ?? creator.created_at,
+                expired: creator.invitation_status === "pending" && !!expiry && expiry < new Date(),
+            };
+        });
     },
 };

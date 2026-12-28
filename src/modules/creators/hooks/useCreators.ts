@@ -1,94 +1,20 @@
-import { useState, useCallback } from "react";
+import { useCallback } from "react";
 import { DocumentSnapshot } from "firebase/firestore";
-import { Creator, creatorsService, InvitationStatus, MONETIZATION_TIERS } from "../services/creators.service";
+import { useCursorPagination } from "@/lib/useCursorPagination";
+import { creatorsService, InvitationStatus } from "../services/creators.service";
 
-export const useCreators = (pageSize = 5) => {
-    const [creators, setCreators] = useState<Creator[]>([]);
-    const [loading, setLoading] = useState(false);
-    const [error, setError] = useState<string | null>(null);
-    const [total, setTotal] = useState(0);
-    const [currentPage, setCurrentPage] = useState(1);
-    const [pageHistory, setPageHistory] = useState<(DocumentSnapshot | null)[]>([null]);
-
-    const fetchPage = useCallback(
-        async (lastDoc: DocumentSnapshot | null) => {
-            setLoading(true);
-            setError(null);
-            try {
-                const result = await creatorsService.getCreators(pageSize, lastDoc);
-                setCreators(result.creators);
-                setTotal(result.total);
-                return result.lastDoc;
-            } catch (e: any) {
-                setError(e.message);
-                return null;
-            } finally {
-                setLoading(false);
-            }
+export const useCreators = (pageSize: number) => {
+    const fetcher = useCallback(
+        async (cursor: DocumentSnapshot | null) => {
+            const { creators, lastDoc, total } = await creatorsService.getCreators(pageSize, cursor);
+            return { items: creators, lastDoc, total };
         },
         [pageSize]
     );
+    const { items, setItems, ...page } = useCursorPagination(fetcher, pageSize);
 
-    const loadFirstPage = useCallback(async () => {
-        const lastDoc = await fetchPage(null);
-        setCurrentPage(1);
-        setPageHistory([null, lastDoc]);
-    }, [fetchPage]);
+    const setStatus = (id: string, invitation_status: InvitationStatus) =>
+        setItems((prev) => prev && prev.map((c) => (c.id === id ? { ...c, invitation_status } : c)));
 
-    const nextPage = useCallback(async () => {
-        const lastDoc = pageHistory[currentPage] ?? null;
-        const newLastDoc = await fetchPage(lastDoc);
-        setCurrentPage((p) => p + 1);
-        setPageHistory((h) => {
-            const updated = [...h];
-            updated[currentPage + 1] = newLastDoc;
-            return updated;
-        });
-    }, [currentPage, fetchPage, pageHistory]);
-
-    const prevPage = useCallback(async () => {
-        if (currentPage <= 1) return;
-        const lastDoc = pageHistory[currentPage - 2] ?? null;
-        await fetchPage(lastDoc);
-        setCurrentPage((p) => p - 1);
-    }, [currentPage, fetchPage, pageHistory]);
-
-    const inviteCreator = useCallback(
-        async (email: string, tier: string, message?: string) => {
-            setLoading(true);
-            setError(null);
-            try {
-                await creatorsService.inviteCreator(email, message);
-                // Refresh first page
-                await loadFirstPage();
-                return true;
-            } catch (e: any) {
-                setError(e.message);
-                return false;
-            } finally {
-                setLoading(false);
-            }
-        },
-        [loadFirstPage]
-    );
-
-    const totalPages = Math.ceil(total / pageSize);
-    const hasPrev = currentPage > 1;
-    const hasNext = currentPage < totalPages;
-
-    return {
-        creators,
-        loading,
-        error,
-        total,
-        currentPage,
-        totalPages,
-        hasPrev,
-        hasNext,
-        loadFirstPage,
-        nextPage,
-        prevPage,
-        inviteCreator,
-        MONETIZATION_TIERS,
-    };
+    return { ...page, creators: items, setStatus };
 };

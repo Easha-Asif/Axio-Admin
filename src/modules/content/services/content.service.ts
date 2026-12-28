@@ -1,20 +1,15 @@
 import { db } from "@/lib/firebase";
+import { toDate } from "@/lib/format";
 import {
     collection,
     query,
     where,
     getDocs,
     getDoc,
-    addDoc,
     updateDoc,
     doc,
     serverTimestamp,
     orderBy,
-    limit,
-    startAfter,
-    getCountFromServer,
-    DocumentSnapshot,
-    Timestamp,
 } from "firebase/firestore";
 
 // ── Types ──────────────────────────────────────────────────────────────────
@@ -40,6 +35,8 @@ export interface ModerationVideo {
     videoId: string;
     title: string;
     thumbnail: string | null;
+    /** Storage path of the video file, empty when none was uploaded. */
+    path: string;
     duration: number;
     creatorId: string;
     creatorName: string;
@@ -66,6 +63,13 @@ export interface ModerationStats {
 
 export type TabFilter = "all" | "reported" | "high-priority";
 
+export interface ModerationPage {
+    videos: ModerationVideo[];
+    total: number;
+    /** Reported videos in each tab, across all pages. */
+    tabCounts: Record<TabFilter, number>;
+}
+
 // ── Priority Logic ─────────────────────────────────────────────────────────
 
 export function getPriority(reportCount: number): ModerationPriority | null {
@@ -75,236 +79,231 @@ export function getPriority(reportCount: number): ModerationPriority | null {
     return "critical";
 }
 
+/** Reports, videos and users point at each other by document reference or by plain id. */
+const idOf = (value: any): string => (typeof value === "string" ? value : value?.id) || "";
+
+/** This video's open reports, however they point at it. The schema calls the collection "video", the apps "videos". */
+const openReports = (videoId: string) =>
+    getDocs(
+        query(
+            collection(db, "reports"),
+            where("video_id", "in", [videoId, doc(db, "videos", videoId), doc(db, "video", videoId)]),
+            where("report_status", "==", "in-review")
+        )
+    );
+
 // ── Service ────────────────────────────────────────────────────────────────
 
 export const contentModerationService = {
 
     async getModerationStats(): Promise<ModerationStats> {
-        try {
-            const reportsRef = collection(db, "reports");
+        const snap = await getDocs(
+            query(collection(db, "reports"), where("report_status", "==", "in-review"))
+        );
 
-            const [pendingSnap, totalSnap] = await Promise.all([
-                getCountFromServer(query(reportsRef, where("report_status", "==", "in-review"))),
-                getCountFromServer(query(reportsRef)),
-            ]);
+        const uniqueVideos = new Set<string>();
+        let totalWaitMs = 0;
+        let waitCount = 0;
+        snap.forEach((d) => {
+            const data = d.data();
+            uniqueVideos.add(idOf(data.video_id));
+            const created = toDate(data.created_at);
+            if (created) {
+                totalWaitMs += Date.now() - created.getTime();
+                waitCount++;
+            }
+        });
 
-            const pendingReviews = pendingSnap.data().count;
-            const total = totalSnap.data().count;
-
-            // Get unique video IDs with active reports
-            const activeReportsSnap = await getDocs(
-                query(reportsRef, where("report_status", "==", "in-review"), limit(200))
-            );
-            const uniqueVideos = new Set<string>();
-            let totalWaitMs = 0;
-            let waitCount = 0;
-
-            activeReportsSnap.forEach((d) => {
-                const data = d.data();
-                uniqueVideos.add(data.video_id);
-                if (data.created_at?.toDate) {
-                    totalWaitMs += Date.now() - data.created_at.toDate().getTime();
-                    waitCount++;
-                }
-            });
-
-            const avgWaitMinutes = waitCount > 0 ? Math.round(totalWaitMs / waitCount / 60000) : 0;
-
-            return {
-                pendingReviews,
-                reportedVideos: uniqueVideos.size,
-                avgWaitMinutes,
-                pendingDelta: 12,
-                reportedDelta: 4,
-                avgWaitDelta: -5,
-            };
-        } catch (e) {
-            console.error("getModerationStats error:", e);
-            return { pendingReviews: 0, reportedVideos: 0, avgWaitMinutes: 0, pendingDelta: 0, reportedDelta: 0, avgWaitDelta: 0 };
-        }
+        return {
+            pendingReviews: snap.size,
+            reportedVideos: uniqueVideos.size,
+            avgWaitMinutes: waitCount > 0 ? Math.round(totalWaitMs / waitCount / 60000) : 0,
+            // Placeholders: no history is stored to compare against yet.
+            pendingDelta: 12,
+            reportedDelta: 4,
+            avgWaitDelta: -5,
+        };
     },
 
     async getModerationVideos(
         tab: TabFilter = "all",
-        pageSize = 10,
-        lastDocument: DocumentSnapshot | null = null
-    ): Promise<{ videos: ModerationVideo[]; lastDoc: DocumentSnapshot | null; total: number }> {
-        try {
-            const reportsRef = collection(db, "reports");
+        priorityFilter: ModerationPriority | null = null,
+        page = 1,
+        pageSize = 10
+    ): Promise<ModerationPage> {
+        const reportsRef = collection(db, "reports");
 
-            // Get all in-review reports (we need to group by video)
-            const reportsSnap = await getDocs(
-                query(reportsRef, where("report_status", "==", "in-review"), orderBy("created_at", "desc"))
-            );
+        // Get all in-review reports (we need to group by video)
+        const reportsSnap = await getDocs(
+            query(reportsRef, where("report_status", "==", "in-review"), orderBy("created_at", "desc"))
+        );
 
-            // Group by video_id
-            const videoMap = new Map<string, { reports: any[]; latestReason: string; latestAt: any }>();
+        // Group by video_id
+        const videoMap = new Map<string, { reports: any[]; latestReason: string; latestAt: any }>();
 
-            reportsSnap.forEach((d) => {
-                const data: any = { id: d.id, ...d.data() };
-                const vid = data.video_id;
-                if (!videoMap.has(vid)) {
-                    videoMap.set(vid, { reports: [], latestReason: data.reason || "", latestAt: data.created_at });
-                }
-                videoMap.get(vid)!.reports.push(data);
-            });
+        reportsSnap.forEach((d) => {
+            const data: any = { id: d.id, ...d.data() };
+            const vid = idOf(data.video_id);
+            if (!vid) return;
+            if (!videoMap.has(vid)) {
+                videoMap.set(vid, { reports: [], latestReason: data.reason || "", latestAt: data.created_at });
+            }
+            videoMap.get(vid)!.reports.push(data);
+        });
 
-            // Filter by tab
-            let entries = Array.from(videoMap.entries()).filter(([, v]) => {
-                const count = v.reports.length;
-                const priority = getPriority(count);
-                if (!priority) return false;
-                if (tab === "reported") return count > 0;
-                if (tab === "high-priority") return priority === "critical";
-                return true;
-            });
+        // Filter by tab
+        const all = Array.from(videoMap.entries());
+        const tabCounts: Record<TabFilter, number> = {
+            all: all.length,
+            reported: all.length,
+            "high-priority": all.filter(([, v]) => getPriority(v.reports.length) === "critical").length,
+        };
+        const entries = all.filter(([, v]) => {
+            const priority = getPriority(v.reports.length);
+            return (tab !== "high-priority" || priority === "critical") && (!priorityFilter || priority === priorityFilter);
+        });
 
-            // Sort: critical first, then elevated, then low-priority
-            const priorityOrder: Record<string, number> = { critical: 0, elevated: 1, "low-priority": 2 };
-            entries.sort(([, a], [, b]) => {
-                const pA = priorityOrder[getPriority(a.reports.length) ?? "low-priority"];
-                const pB = priorityOrder[getPriority(b.reports.length) ?? "low-priority"];
-                return pA - pB;
-            });
+        // Sort: critical first, then elevated, then low-priority
+        const priorityOrder: Record<string, number> = { critical: 0, elevated: 1, "low-priority": 2 };
+        entries.sort(([, a], [, b]) => {
+            const pA = priorityOrder[getPriority(a.reports.length) ?? "low-priority"];
+            const pB = priorityOrder[getPriority(b.reports.length) ?? "low-priority"];
+            return pA - pB;
+        });
 
-            const total = entries.length;
+        const total = entries.length;
 
-            // Paginate
-            const page = entries.slice(0, pageSize);
+        // Paginate
+        const visible = entries.slice((page - 1) * pageSize, page * pageSize);
 
-            // Hydrate video + creator data
-            const videos: ModerationVideo[] = await Promise.all(
-                page.map(async ([videoId, { reports, latestReason }]) => {
-                    let title = "Untitled Video";
-                    let thumbnail: string | null = null;
-                    let duration = 0;
-                    let creatorId = "";
-                    let creatorName = "Unknown Creator";
-                    let creatorHandle = "";
-                    let creatorAvatar: string | null = null;
-                    let category = "—";
-                    let monetization = "free";
-                    let uploadedAt: any = null;
-                    let views = 0;
+        // Hydrate video + creator data
+        const videos: ModerationVideo[] = await Promise.all(
+            visible.map(async ([videoId, { reports, latestReason }]) => {
+                let title = "Untitled Video";
+                let thumbnail: string | null = null;
+                let path = "";
+                let duration = 0;
+                let creatorId = "";
+                let creatorName = "Unknown Creator";
+                let creatorHandle = "";
+                let creatorAvatar: string | null = null;
+                let category = "—";
+                let monetization = "free";
+                let uploadedAt: any = null;
+                let views = 0;
 
-                    try {
-                        const videoSnap = await getDoc(doc(db, "video", videoId));
-                        if (videoSnap.exists()) {
-                            const v = videoSnap.data();
-                            title = v.title || "Untitled Video";
-                            thumbnail = v.thumbnail || null;
-                            duration = v.duration || 0;
-                            creatorId = v.creator || "";
-                            monetization = v.monitization_strategy || "free";
-                            uploadedAt = v.created_at;
-                            views = v.views || 0;
+                const hydrateVideo = async () => {
+                    const videoSnap = await getDoc(doc(db, "videos", videoId));
+                    if (videoSnap.exists()) {
+                        const v = videoSnap.data();
+                        title = v.title || "Untitled Video";
+                        thumbnail = v.thumbnail || null;
+                        path = v.url || "";
+                        duration = Number(v.duration) || 0;
+                        creatorId = idOf(v.creator);
+                        const categoryId = idOf(v.category);
+                        monetization = v.monetization_strategy || "free";
+                        uploadedAt = v.created_at;
+                        views = v.views || 0;
 
-                            if (v.category) {
-                                try {
-                                    const catSnap = await getDoc(doc(db, "categories", v.category));
-                                    if (catSnap.exists()) category = catSnap.data().name;
-                                } catch (_) { }
-                            }
+                        await Promise.all([
+                            categoryId && getDoc(doc(db, "categories", categoryId)).then((catSnap) => {
+                                if (catSnap.exists()) category = catSnap.data().name || catSnap.data().label || category;
+                            }).catch(() => { }),
+                            creatorId && getDoc(doc(db, "user", creatorId)).then((userSnap) => {
+                                if (!userSnap.exists()) return;
+                                const u = userSnap.data();
+                                creatorName = u.name || u.email || "Unknown";
+                                creatorHandle = u.handle || "";
+                                creatorAvatar = u.profile_url || null;
+                            }).catch(() => { }),
+                        ]);
+                    }
+                };
+                const videoHydrated = hydrateVideo().catch(() => { });
 
-                            if (creatorId) {
-                                try {
-                                    const userSnap = await getDoc(doc(db, "user", creatorId));
-                                    if (userSnap.exists()) {
-                                        const u = userSnap.data();
-                                        creatorName = u.name || u.email || "Unknown";
-                                        creatorHandle = u.handle || "";
-                                        creatorAvatar = u.profile_url || null;
-                                    }
-                                } catch (_) { }
-                            }
-                        }
-                    } catch (_) { }
-
-                    // Hydrate reporters
-                    const hydratedReports: Report[] = await Promise.all(
-                        reports.map(async (r: any) => {
-                            let reporterName = "Anonymous";
-                            let reporterHandle = "";
-                            try {
-                                if (r.reporter_id) {
-                                    const userSnap = await getDoc(doc(db, "user", r.reporter_id));
-                                    if (userSnap.exists()) {
-                                        const u = userSnap.data();
-                                        reporterName = u.name || u.handle || "Anonymous";
-                                        reporterHandle = u.handle || "";
-                                    }
+                // Hydrate reporters
+                const hydratedReports: Report[] = await Promise.all(
+                    reports.map(async (r: any) => {
+                        let reporterName = "Anonymous";
+                        let reporterHandle = "";
+                        try {
+                            if (idOf(r.reporter_id)) {
+                                const userSnap = await getDoc(doc(db, "user", idOf(r.reporter_id)));
+                                if (userSnap.exists()) {
+                                    const u = userSnap.data();
+                                    reporterName = u.name || u.handle || "Anonymous";
+                                    reporterHandle = u.handle || "";
                                 }
-                            } catch (_) { }
-                            return {
-                                id: r.id,
-                                reporter_id: r.reporter_id || "",
-                                video_id: r.video_id || "",
-                                created_at: r.created_at,
-                                report_status: r.report_status || "in-review",
-                                reason: r.reason || "",
-                                description: r.description || "",
-                                reporterName,
-                                reporterHandle,
-                            };
-                        })
-                    );
+                            }
+                        } catch (_) { }
+                        return {
+                            id: r.id,
+                            reporter_id: idOf(r.reporter_id),
+                            video_id: videoId,
+                            created_at: r.created_at,
+                            report_status: r.report_status || "in-review",
+                            reason: r.reason || "",
+                            description: r.description || "",
+                            reporterName,
+                            reporterHandle,
+                        };
+                    })
+                );
 
-                    const reportCount = hydratedReports.length;
-                    const priority = getPriority(reportCount) ?? "low-priority";
+                await videoHydrated;
 
-                    return {
-                        id: videoId,
-                        videoId,
-                        title,
-                        thumbnail,
-                        duration,
-                        creatorId,
-                        creatorName,
-                        creatorHandle,
-                        creatorAvatar,
-                        category,
-                        monetization,
-                        uploadedAt,
-                        views,
-                        reportCount,
-                        priority,
-                        latestReason,
-                        reports: hydratedReports,
-                    };
-                })
-            );
+                const reportCount = hydratedReports.length;
+                const priority = getPriority(reportCount) ?? "low-priority";
 
-            return { videos, lastDoc: null, total };
-        } catch (e) {
-            console.error("getModerationVideos error:", e);
-            return { videos: [], lastDoc: null, total: 0 };
-        }
+                return {
+                    id: videoId,
+                    videoId,
+                    title,
+                    thumbnail,
+                    path,
+                    duration,
+                    creatorId,
+                    creatorName,
+                    creatorHandle,
+                    creatorAvatar,
+                    category,
+                    monetization,
+                    uploadedAt,
+                    views,
+                    reportCount,
+                    priority,
+                    latestReason,
+                    reports: hydratedReports,
+                };
+            })
+        );
+
+        return { videos, total, tabCounts };
     },
 
     async approveVideo(videoId: string): Promise<void> {
         // Mark all in-review reports for this video as approved
-        const snap = await getDocs(
-            query(collection(db, "reports"), where("video_id", "==", videoId), where("report_status", "==", "in-review"))
-        );
+        const snap = await openReports(videoId);
         await Promise.all(
             snap.docs.map((d) => updateDoc(d.ref, { report_status: "approved", updated_at: serverTimestamp() }))
         );
     },
 
     async rejectVideo(videoId: string, reason: string): Promise<void> {
-        // Mark all in-review reports for this video as rejected
-        const snap = await getDocs(
-            query(collection(db, "reports"), where("video_id", "==", videoId), where("report_status", "==", "in-review"))
-        );
+        // Hide the video first: if that fails, its reports stay in the queue.
+        try {
+            await updateDoc(doc(db, "videos", videoId), { visibility: "private", updated_at: serverTimestamp() });
+        } catch (e: any) {
+            // An already deleted video has nothing to hide, but its reports still need closing.
+            if (e?.code !== "not-found") throw e;
+        }
+        const snap = await openReports(videoId);
         await Promise.all(
             snap.docs.map((d) =>
                 updateDoc(d.ref, { report_status: "rejected", rejection_reason: reason, updated_at: serverTimestamp() })
             )
         );
-        // Optionally set the video to private
-        try {
-            await updateDoc(doc(db, "video", videoId), { visibility: "private", updated_at: serverTimestamp() });
-        } catch (_) { }
     },
 
     async dismissReport(reportId: string): Promise<void> {

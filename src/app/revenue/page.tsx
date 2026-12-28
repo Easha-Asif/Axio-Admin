@@ -1,402 +1,415 @@
 "use client";
 
-import { useEffect } from "react";
+import { useMemo, useState } from "react";
+import toast from "react-hot-toast";
+import { Copy, Download, ListFilter } from "lucide-react";
 import AdminLayout from "@/components/admin/AdminLayout";
+import DataTable, { CARD, CELL, EmptyRow, ROW } from "@/components/admin/DataTable";
+import PageHeader from "@/components/admin/PageHeader";
+import Pagination from "@/components/admin/Pagination";
+import { Button } from "@/components/ui/Button";
+import { DateRangePicker } from "@/components/ui/DateRangePicker";
+import { Dropdown, DropdownItem } from "@/components/ui/Dropdown";
+import { ErrorBanner, refreshingClass, Updating } from "@/components/ui/LoadState";
+import { Skeleton } from "@/components/ui/Skeleton";
+import { downloadCsv } from "@/lib/csv";
+import { ALL_TIME, DateRange } from "@/lib/dateRange";
+import { formatCompact, formatDate, formatMoney } from "@/lib/format";
 import { useRevenue } from "@/modules/revenue/hooks/useRevenue";
+import {
+    computeRevenueStats,
+    MonetizationStrategy,
+    PaymentStatus,
+    PLATFORM_COMMISSION_RATE,
+    RevenueRecord,
+    revenueService,
+    RevenueStats,
+    RevenueTransaction,
+} from "@/modules/revenue/services/revenue.service";
 
-// ── Helpers ────────────────────────────────────────────────────────────────
+const TYPES: Record<MonetizationStrategy, { label: string; classes: string }> = {
+    free: { label: "FREE", classes: "bg-emerald-500/10 text-emerald-400" },
+    pay_per_view: { label: "PPV", classes: "bg-amber-500/10 text-amber-400" },
+    subscription: { label: "SUBSCRIPTION", classes: "bg-blue-500/10 text-blue-400" },
+};
 
-function fmt(n: number) {
-    return "$" + n.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const STATUSES: Record<PaymentStatus, { label: string; classes: string }> = {
+    initiated: { label: "INITIATED", classes: "bg-[#1E2433] text-[#9CA3AF]" },
+    completed: { label: "COMPLETED", classes: "bg-emerald-500/10 text-emerald-400" },
+    paid: { label: "PAID", classes: "bg-emerald-500/10 text-emerald-400" },
+    cancel: { label: "CANCELLED", classes: "bg-red-500/10 text-red-400" },
+};
+
+const COLUMNS = [
+    { label: "Transaction ID", width: "w-[15%]" },
+    { label: "Creator", width: "w-[19%]" },
+    { label: "Type", width: "w-[15%]" },
+    { label: "Gross Amount", width: "w-[14%]", align: "right" as const },
+    { label: "Platform fee", width: "w-[14%]", align: "right" as const },
+    { label: "Status", width: "w-[13%]", align: "center" as const },
+    { label: "Action", width: "w-[10%]", align: "center" as const },
+];
+
+const PANEL = "min-w-0 rounded-[12px] border border-[#1E2433] bg-[#131B2E] p-4 sm:p-6";
+const BADGE = "inline-flex h-[22px] items-center rounded-[4px] px-2 text-[10px] font-bold tracking-[0.05em]";
+
+const transactionId = (t: RevenueTransaction) => `#${t.payment_id.slice(0, 10).toUpperCase()}`;
+
+/** Stats for each of the last six calendar months, oldest first. */
+function lastSixMonths(records: RevenueRecord[]) {
+    const now = new Date();
+    return Array.from({ length: 6 }, (_, i) => {
+        const from = new Date(now.getFullYear(), now.getMonth() - 5 + i, 1);
+        const to = new Date(now.getFullYear(), now.getMonth() - 4 + i, 0, 23, 59, 59, 999);
+        return {
+            label: from.toLocaleDateString("en-US", { month: "short", year: "numeric" }),
+            stats: computeRevenueStats(records, { from, to }),
+        };
+    });
 }
 
-function fmtShort(n: number) {
-    if (n >= 1_000_000) return `$${(n / 1_000_000).toFixed(1)}M`;
-    if (n >= 1_000) return `$${(n / 1_000).toFixed(1)}K`;
-    return fmt(n);
-}
+// ── Stat card ──────────────────────────────────────────────────────────────
 
-function formatDate(ts: any) {
-    if (!ts) return "—";
-    const date = ts?.toDate ? ts.toDate() : new Date(ts);
-    return date.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
-}
+function RevenueStatCard({ label, value, months, format, skeletonWidth }: {
+    label: string;
+    value?: string;
+    /** Six monthly values for the bars; undefined while loading. */
+    months?: { label: string; value: number }[];
+    format: (n: number) => string;
+    skeletonWidth: string;
+}) {
+    const max = Math.max(...(months ?? []).map((m) => m.value), 1);
+    // Last full month against the one before it: this month is still filling up.
+    const [before, last] = [months?.[3].value ?? 0, months?.[4].value ?? 0];
+    const trend = before > 0 ? ((last - before) / before) * 100 : null;
 
-// ── Sub-components ─────────────────────────────────────────────────────────
-
-function MiniSparkline({ color }: { color: string }) {
-    const heights = [30, 50, 35, 62, 45, 70, 55, 80];
     return (
-        <div className="flex items-end gap-[3px] h-8 mt-3">
-            {heights.map((h, i) => (
-                <div key={i} className="flex-1 rounded-sm" style={{ height: `${h}%`, background: color, opacity: 0.5 + i * 0.06 }} />
-            ))}
+        <div className={PANEL}>
+            <div className="flex h-[20px] items-center justify-between gap-2">
+                <p className="truncate text-[14px] font-medium text-[#9CA3AF]">{label}</p>
+                {trend !== null && (
+                    <span
+                        title={`${months![4].label} compared with ${months![3].label}`}
+                        className={`shrink-0 rounded-[4px] px-2 text-[12px] leading-[20px] font-bold ${trend >= 0 ? "bg-emerald-500/10 text-emerald-400" : "bg-red-500/10 text-red-400"}`}
+                    >
+                        {trend >= 0 ? "+" : ""}{trend.toFixed(1)}%
+                    </span>
+                )}
+            </div>
+            <div className="mt-4 flex h-[36px] items-center">
+                {value === undefined
+                    ? <Skeleton strong className={`h-[30px] rounded-[8px] ${skeletonWidth}`} />
+                    : <p className="truncate text-[28px] leading-[36px] font-bold tracking-tight text-white sm:text-[30px]">{value}</p>}
+            </div>
+            <div className="mt-4 flex h-[32px] items-end gap-[4px]">
+                {months
+                    ? months.map((m, i) => (
+                        <div
+                            key={m.label}
+                            title={`${m.label}: ${format(m.value)}`}
+                            className={`flex-1 rounded-t-[2px] ${i === 5 ? "bg-blue-600" : "bg-blue-600/30"}`}
+                            style={{ height: `${Math.max(6, (m.value / max) * 100)}%` }}
+                        />
+                    ))
+                    : [50, 75, 66, 100, 81, 60].map((h, i) => (
+                        <Skeleton key={i} strong className="flex-1 rounded-none" style={{ height: `${h}%` }} />
+                    ))}
+            </div>
         </div>
     );
 }
 
-function SkeletonRow() {
+// ── Revenue distribution ───────────────────────────────────────────────────
+
+const RADIUS = 68;
+const CIRCUMFERENCE = 2 * Math.PI * RADIUS;
+
+function Distribution({ stats }: { stats?: RevenueStats }) {
+    const total = stats?.totalGrossRevenue ?? 0;
+    const segments = [
+        { label: "Subscriptions", value: stats?.subscriptionRevenue ?? 0, color: "#3B82F6" },
+        { label: "Pay Per View", value: stats?.ppvRevenue ?? 0, color: "#8B5CF6" },
+        { label: "Free", value: stats?.freeRevenue ?? 0, color: "#F59E0B" },
+    ].map((s) => ({ ...s, share: total > 0 ? s.value / total : 0 }));
+
     return (
-        <tr className="border-b border-[#1E2433]">
-            {Array.from({ length: 7 }).map((_, i) => (
-                <td key={i} className="px-5 py-4">
-                    <div className="h-4 bg-[#1E2433] rounded animate-pulse" style={{ width: i === 1 ? "120px" : "80px" }} />
-                </td>
-            ))}
+        <div className={PANEL}>
+            <h3 className="text-[16px] leading-[24px] font-bold text-white">Revenue Distribution</h3>
+            <div className="flex min-h-[230px] flex-wrap items-center justify-around gap-8 pt-4">
+                {stats ? (
+                    <div className="relative size-[160px] shrink-0">
+                        <svg viewBox="0 0 160 160" aria-hidden className="size-full -rotate-90">
+                            <circle cx="80" cy="80" r={RADIUS} fill="none" stroke="#1E2433" strokeWidth="20" />
+                            {segments.map((s, i) => s.share > 0 && (
+                                <circle
+                                    key={s.label}
+                                    cx="80" cy="80" r={RADIUS} fill="none" stroke={s.color} strokeWidth="20"
+                                    strokeDasharray={`${s.share * CIRCUMFERENCE} ${CIRCUMFERENCE}`}
+                                    strokeDashoffset={-segments.slice(0, i).reduce((sum, p) => sum + p.share, 0) * CIRCUMFERENCE}
+                                />
+                            ))}
+                        </svg>
+                        <div className="absolute inset-0 flex flex-col items-center justify-center">
+                            <span className="text-[12px] leading-[16px] text-[#9CA3AF]">Total</span>
+                            <span className="text-[20px] leading-[28px] font-bold text-white">${formatCompact(Math.round(total))}</span>
+                        </div>
+                    </div>
+                ) : (
+                    <Skeleton strong className="size-[160px] shrink-0 rounded-full" style={{ mask: "radial-gradient(circle, transparent 57px, #000 58px)" }} />
+                )}
+                <ul className="space-y-3">
+                    {segments.map((s) => (
+                        <li key={s.label} className="flex h-[20px] items-center gap-3 text-[14px]">
+                            <span className="size-[12px] rounded-full" style={{ background: s.color }} />
+                            <span className="text-[#9CA3AF]">{s.label}</span>
+                            {stats
+                                ? <span className="font-bold text-white">{Math.round(s.share * 100)}%</span>
+                                : <Skeleton strong className="h-[12px] w-[30px]" />}
+                        </li>
+                    ))}
+                </ul>
+            </div>
+        </div>
+    );
+}
+
+// ── Commission breakdown ───────────────────────────────────────────────────
+
+function CommissionBreakdown({ records }: { records: RevenueRecord[] | null }) {
+    const [year, setYear] = useState<number | null>(null);
+    const years = [...new Set([new Date().getFullYear(), ...(records ?? []).flatMap((r) => (r.date ? [r.date.getFullYear()] : []))])].sort((a, b) => b - a);
+    const stats = records && computeRevenueStats(
+        records,
+        year ? { from: new Date(year, 0, 1), to: new Date(year, 11, 31, 23, 59, 59, 999) } : ALL_TIME
+    );
+
+    const gross = stats?.totalGrossRevenue ?? 0;
+    const fees = stats?.netPlatformCommission ?? 0;
+    // Estimates: Stripe's standard rate (2.9% + $0.30) and a 1.5% affiliate share.
+    const processing = gross * 0.029 + (stats?.transactionCount ?? 0) * 0.3;
+    const affiliates = gross * 0.015;
+    const profit = fees - processing - affiliates;
+
+    return (
+        <div className={PANEL}>
+            <div className="mb-6 flex h-[36px] items-center justify-between gap-3">
+                <h3 className="text-[16px] font-bold text-white">Commission Breakdown</h3>
+                <select
+                    aria-label="Year"
+                    value={year ?? ""}
+                    onChange={(e) => setYear(Number(e.target.value) || null)}
+                    className="h-[36px] cursor-pointer rounded-[8px] border border-[#1E2433] bg-[#0D1117] px-2 text-[14px] text-white outline-none focus:border-blue-500"
+                >
+                    <option value="">All years</option>
+                    {years.map((y) => <option key={y} value={y}>{y}</option>)}
+                </select>
+            </div>
+            <div className="space-y-6">
+                {[
+                    { label: "Gross Platform Fees", amount: fees, color: "#3B82F6" },
+                    { label: "Payment Processing (Stripe)", amount: processing, color: "#EF4444" },
+                    { label: "Affiliate Payouts", amount: affiliates, color: "#F59E0B" },
+                ].map((item, i) => (
+                    <div key={item.label}>
+                        <div className="mb-2 flex h-[20px] items-center justify-between gap-3 text-[14px]">
+                            <span className="text-[#9CA3AF]">{item.label}</span>
+                            {stats
+                                ? <span className="font-semibold text-white">{formatMoney(item.amount)}</span>
+                                : <Skeleton strong className={`h-[12px] ${["w-[72px]", "w-[62px]", "w-[56px]"][i]}`} />}
+                        </div>
+                        {stats ? (
+                            <div className="h-[8px] overflow-hidden rounded-full bg-[#1E2433]">
+                                <div className="h-full rounded-full transition-[width] duration-500" style={{ width: `${fees > 0 ? Math.min(100, (item.amount / fees) * 100) : 0}%`, background: item.color }} />
+                            </div>
+                        ) : (
+                            <Skeleton strong className="h-[8px] w-full rounded-full" />
+                        )}
+                    </div>
+                ))}
+            </div>
+            <div className="mt-6 flex items-center justify-between gap-3 border-t border-[#1E2433] pt-4">
+                <span className="text-[14px] font-semibold text-white">Net Platform Profit</span>
+                <span className="flex h-[28px] items-center text-[20px] font-bold">
+                    {stats
+                        ? <span className={profit >= 0 ? "text-emerald-400" : "text-red-400"}>{formatMoney(profit)}</span>
+                        : <Skeleton strong className="h-[20px] w-[112px]" />}
+                </span>
+            </div>
+        </div>
+    );
+}
+
+// ── Transactions ───────────────────────────────────────────────────────────
+
+function TransactionRow({ txn }: { txn: RevenueTransaction }) {
+    const type = TYPES[txn.monetization_strategy] ?? TYPES.free;
+    const status = STATUSES[txn.status] ?? STATUSES.initiated;
+
+    const copyId = async () => {
+        try {
+            await navigator.clipboard.writeText(txn.payment_id);
+            toast.success("Payment ID copied");
+        } catch {
+            toast.error("Couldn't copy the payment ID");
+        }
+    };
+
+    return (
+        <tr className={`${ROW} transition-colors hover:bg-white/[0.02]`}>
+            <td className={`h-[64px] whitespace-nowrap ${CELL}`}>
+                <p className="text-[14px] leading-[20px] font-medium text-[#D1D5DB]">{transactionId(txn)}</p>
+                <p className="text-[11px] leading-[14px] text-[#9CA3AF]">{formatDate(txn.created_at)}</p>
+            </td>
+            <td className={CELL}>
+                <div className="flex items-center gap-3">
+                    <span className="flex size-[32px] shrink-0 items-center justify-center rounded-full bg-blue-600/20 text-[11px] font-bold text-blue-400">{txn.creatorInitials}</span>
+                    <span className="min-w-0 truncate text-[14px] font-medium text-white">{txn.creatorName}</span>
+                </div>
+            </td>
+            <td className={CELL}><span className={`${BADGE} ${type.classes}`}>{type.label}</span></td>
+            <td className={`text-right text-[14px] font-semibold whitespace-nowrap text-white tabular-nums ${CELL}`}>{formatMoney(txn.amount)}</td>
+            <td className={`text-right text-[14px] whitespace-nowrap text-[#9CA3AF] tabular-nums ${CELL}`}>{formatMoney(txn.amount * PLATFORM_COMMISSION_RATE)}</td>
+            <td className={`text-center ${CELL}`}><span className={`${BADGE} ${status.classes}`}>{status.label}</span></td>
+            <td className={`text-center ${CELL}`}>
+                <button type="button" aria-label="Copy payment ID" title="Copy payment ID" onClick={copyId} className="cursor-pointer rounded-[6px] p-1.5 text-[#9CA3AF] hover:bg-[#1E2433] hover:text-white">
+                    <Copy size={15} />
+                </button>
+            </td>
         </tr>
     );
 }
 
-const TYPE_STYLES: Record<string, { bg: string; text: string; label: string }> = {
-    free: { bg: "bg-emerald-500/10", text: "text-emerald-400", label: "FREE" },
-    pay_per_view: { bg: "bg-amber-500/10", text: "text-amber-400", label: "PPV" },
-    subscription: { bg: "bg-blue-500/10", text: "text-blue-400", label: "SUBSCRIPTION" },
-};
-
-const STATUS_STYLES: Record<string, { bg: string; text: string; label: string }> = {
-    initiated: { bg: "bg-[#1E2433]", text: "text-[#6B7280]", label: "INITIATED" },
-    completed: { bg: "bg-emerald-500/10", text: "text-emerald-400", label: "COMPLETED" },
-    paid: { bg: "bg-emerald-500/10", text: "text-emerald-400", label: "PAID" },
-    cancel: { bg: "bg-red-500/10", text: "text-red-400", label: "CANCELLED" },
-};
-
-function DonutChart({ sub, ppv, free }: { sub: number; ppv: number; free: number }) {
-    const total = sub + ppv + free || 1;
-    const data = [
-        { value: (sub / total) * 100, color: "#3B82F6", label: "Subscriptions" },
-        { value: (ppv / total) * 100, color: "#6366F1", label: "Pay Per View" },
-        { value: (free / total) * 100, color: "#8B5CF6", label: "Free" },
-    ];
-
-    const size = 130;
-    const cx = size / 2;
-    const cy = size / 2;
-    const outerR = 52;
-    const innerR = 32;
-    let angle = -Math.PI / 2;
-
-    const segments = data.map((item) => {
-        const sweep = (item.value / 100) * 2 * Math.PI;
-        if (sweep < 0.01) { angle += sweep; return { ...item, d: "" }; }
-        const x1 = cx + outerR * Math.cos(angle);
-        const y1 = cy + outerR * Math.sin(angle);
-        const x2 = cx + outerR * Math.cos(angle + sweep);
-        const y2 = cy + outerR * Math.sin(angle + sweep);
-        const ix1 = cx + innerR * Math.cos(angle);
-        const iy1 = cy + innerR * Math.sin(angle);
-        const ix2 = cx + innerR * Math.cos(angle + sweep);
-        const iy2 = cy + innerR * Math.sin(angle + sweep);
-        const large = sweep > Math.PI ? 1 : 0;
-        const d = `M${x1} ${y1} A${outerR} ${outerR} 0 ${large} 1 ${x2} ${y2} L${ix2} ${iy2} A${innerR} ${innerR} 0 ${large} 0 ${ix1} ${iy1}Z`;
-        angle += sweep;
-        return { ...item, d };
-    });
-
+function TransactionRowSkeleton({ i }: { i: number }) {
     return (
-        <div className="flex items-center gap-6">
-            <div className="flex flex-col gap-3 flex-1 min-w-0">
-                <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`} className="flex-shrink-0">
-                    {segments.map((s, i) => s.d ? (
-                        <path key={i} d={s.d} fill={s.color} stroke="#0D1117" strokeWidth={2} />
-                    ) : null)}
-                    <text x={cx} y={cy - 7} textAnchor="middle" fill="#6B7280" fontSize={9} fontWeight={500}>TOTAL</text>
-                    <text x={cx} y={cy + 9} textAnchor="middle" fill="#FFFFFF" fontSize={13} fontWeight={700}>{fmtShort(total)}</text>
-                </svg>
-            </div>
-            <div className="flex flex-col gap-3 flex-1 min-w-0">
-                {data.map((item) => (
-                    <div key={item.label} className="flex items-center justify-between gap-2">
-                        <div className="flex items-center gap-2 min-w-0">
-                            <div className="w-2 h-2 rounded-full flex-shrink-0" style={{ background: item.color }} />
-                            <span className="text-[#9CA3AF] text-[12px] truncate">{item.label}</span>
-                        </div>
-                        <span className="text-white text-[12px] font-semibold whitespace-nowrap">{item.value.toFixed(0)}%</span>
-                    </div>
-                ))}
-            </div>
-        </div>
+        <tr className={ROW}>
+            <td className={`h-[64px] ${CELL}`}>
+                <Skeleton className="h-[12px] w-[96px]" />
+                <Skeleton className={`mt-[9px] h-[9px] ${["w-[66px]", "w-[72px]", "w-[60px]"][i % 3]}`} />
+            </td>
+            <td className={CELL}>
+                <div className="flex items-center gap-3">
+                    <Skeleton className="size-[32px] shrink-0 rounded-full" />
+                    <Skeleton className={`h-[12px] ${["w-[86px]", "w-[104px]", "w-[70px]", "w-[118px]", "w-[92px]", "w-[78px]"][i]}`} />
+                </div>
+            </td>
+            <td className={CELL}><Skeleton className={`h-[22px] rounded-[4px] ${["w-[46px]", "w-[104px]", "w-[42px]"][i % 3]}`} /></td>
+            <td className={CELL}><Skeleton className={`ml-auto h-[12px] ${["w-[58px]", "w-[50px]", "w-[72px]"][i % 3]}`} /></td>
+            <td className={CELL}><Skeleton className="ml-auto h-[12px] w-[46px]" /></td>
+            <td className={CELL}><Skeleton className="mx-auto h-[22px] w-[67px] rounded-[4px]" /></td>
+            <td className={CELL}><Skeleton className="mx-auto size-[26px] rounded-[6px]" /></td>
+        </tr>
     );
 }
 
 // ── Page ───────────────────────────────────────────────────────────────────
 
 export default function RevenuePage() {
-    const {
-        stats, transactions, total, currentPage, totalPages,
-        hasPrev, hasNext, loading, statsLoading, error,
-        fetchStats, loadFirstPage, nextPage, prevPage, PAGE_SIZE,
-    } = useRevenue();
+    const [range, setRange] = useState<DateRange>(ALL_TIME);
+    const { records, recordsError, loadRecords, transactions: page, PAGE_SIZE } = useRevenue(range);
+    const [status, setStatus] = useState<PaymentStatus | null>(null);
+    const [exporting, setExporting] = useState(false);
 
-    useEffect(() => {
-        fetchStats();
-        loadFirstPage();
-    }, []);
+    const stats = useMemo(() => (records ? computeRevenueStats(records, range) : undefined), [records, range]);
+    const months = useMemo(() => (records ? lastSixMonths(records) : undefined), [records]);
+    const monthly = (pick: (s: RevenueStats) => number) => months?.map((m) => ({ label: m.label, value: pick(m.stats) }));
 
-    const from = (currentPage - 1) * PAGE_SIZE + 1;
-    const to = Math.min(currentPage * PAGE_SIZE, total);
+    const initial = !page.items && !page.error;
+    const refreshing = page.loading && !!page.items;
+    const visible = page.items?.filter((t) => !status || t.status === status);
 
-    // Commission breakdown derived from real stats
-    const grossFees = stats.netPlatformCommission;
-    const stripeProcessing = stats.totalGrossRevenue * 0.029 + (transactions.length * 0.30);
-    const affiliatePayouts = stats.totalGrossRevenue * 0.015;
-    const netProfit = grossFees - stripeProcessing - affiliatePayouts;
-
-    const maxFee = Math.max(grossFees, 1);
+    const exportCsv = async () => {
+        setExporting(true);
+        try {
+            const all = await revenueService.getAllTransactions(range);
+            downloadCsv("transactions", [
+                ["Payment ID", "Date", "Creator", "Type", "Gross Amount", "Platform Fee", "Status"],
+                ...all.filter((t) => !status || t.status === status).map((t) => [
+                    t.payment_id, formatDate(t.created_at), t.creatorName, (TYPES[t.monetization_strategy] ?? TYPES.free).label,
+                    t.amount, Number((t.amount * PLATFORM_COMMISSION_RATE).toFixed(2)), (STATUSES[t.status] ?? STATUSES.initiated).label,
+                ]),
+            ]);
+        } catch (e) {
+            console.error("Transactions export failed:", e);
+            toast.error("Failed to export transactions");
+        } finally {
+            setExporting(false);
+        }
+    };
 
     return (
-        <AdminLayout title="Revenue">
-            {/* Page header */}
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-6">
-                <div>
-                    <h2 className="text-white text-[22px] font-bold">Platform Revenue Reports</h2>
-                    <p className="text-[#6B7280] text-[13px] mt-0.5">Track earnings, commissions, and transaction history.</p>
-                </div>
-            </div>
+        <AdminLayout title="Revenue" dateRange={<DateRangePicker value={range} onChange={setRange} />}>
+            <PageHeader title="Platform Revenue Reports" />
 
-            {/* Error */}
-            {error && (
-                <div className="mb-4 p-3 bg-red-500/10 border border-red-500/30 rounded-xl text-red-400 text-[13px] flex items-center gap-2">
-                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><circle cx="12" cy="12" r="10" /><line x1="12" y1="8" x2="12" y2="12" /><line x1="12" y1="16" x2="12.01" y2="16" /></svg>
-                    {error}
-                    <button onClick={() => { fetchStats(); loadFirstPage(); }} className="ml-auto underline text-[11px]">Retry</button>
-                </div>
+            <ErrorBanner message={recordsError} onRetry={loadRecords} />
+            {(records || !recordsError) && (
+                <>
+                    <div className="mb-8 grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3 xl:gap-6 sm:max-xl:[&>:last-child]:col-span-2">
+                        <RevenueStatCard label="Total Gross Revenue" skeletonWidth="w-[104px]" format={formatMoney} value={stats && formatMoney(stats.totalGrossRevenue)} months={monthly((s) => s.totalGrossRevenue)} />
+                        <RevenueStatCard label="Net Platform Commission" skeletonWidth="w-[96px]" format={formatMoney} value={stats && formatMoney(stats.netPlatformCommission)} months={monthly((s) => s.netPlatformCommission)} />
+                        <RevenueStatCard label="Active Monetizing Creators" skeletonWidth="w-[72px]" format={String} value={stats?.activeMonetizingCreators.toLocaleString("en-US")} months={monthly((s) => s.activeMonetizingCreators)} />
+                    </div>
+                    <div className="mb-8 grid grid-cols-1 gap-6 xl:grid-cols-2">
+                        <Distribution stats={stats} />
+                        <CommissionBreakdown records={records} />
+                    </div>
+                </>
             )}
 
-            {/* Stat Cards */}
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 mb-5">
-                {/* Total Gross Revenue */}
-                <div className="bg-[#131B2E] border border-[#1E2433] rounded-xl p-4">
-                    <div className="flex items-start justify-between">
-                        <p className="text-[#6B7280] text-[11px] uppercase tracking-widest font-medium">Total Gross Revenue</p>
-                    </div>
-                    {statsLoading ? (
-                        <div className="h-8 w-36 bg-[#1E2433] rounded-lg animate-pulse mt-2" />
-                    ) : (
-                        <p className="text-white text-[24px] font-bold tracking-tight mt-1">{fmt(stats.totalGrossRevenue)}</p>
-                    )}
-                    <MiniSparkline color="#3B82F6" />
-                </div>
-
-                {/* Net Platform Commission */}
-                <div className="bg-[#131B2E] border border-[#1E2433] rounded-xl p-4">
-                    <div className="flex items-start justify-between">
-                        <p className="text-[#6B7280] text-[11px] uppercase tracking-widest font-medium">Net Platform Commission</p>
-                        <span className="text-[10px] text-[#4B5563] bg-[#1E2433] px-2 py-0.5 rounded-full">15%</span>
-                    </div>
-                    {statsLoading ? (
-                        <div className="h-8 w-36 bg-[#1E2433] rounded-lg animate-pulse mt-2" />
-                    ) : (
-                        <p className="text-white text-[24px] font-bold tracking-tight mt-1">{fmt(stats.netPlatformCommission)}</p>
-                    )}
-                    <MiniSparkline color="#6366F1" />
-                </div>
-
-                {/* Active Monetizing Creators */}
-                <div className="bg-[#131B2E] border border-[#1E2433] rounded-xl p-4">
-                    <p className="text-[#6B7280] text-[11px] uppercase tracking-widest font-medium">Active Monetizing Creators</p>
-                    {statsLoading ? (
-                        <div className="h-8 w-24 bg-[#1E2433] rounded-lg animate-pulse mt-2" />
-                    ) : (
-                        <p className="text-white text-[24px] font-bold tracking-tight mt-1">{stats.activeMonetizingCreators.toLocaleString()}</p>
-                    )}
-                    <MiniSparkline color="#8B5CF6" />
-                </div>
-            </div>
-
-            {/* Middle row */}
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 mb-5">
-                {/* Revenue Distribution */}
-                <div className="bg-[#131B2E] border border-[#1E2433] rounded-xl p-5">
-                    <p className="text-white text-[14px] font-semibold mb-4">Revenue Distribution</p>
-                    {statsLoading ? (
-                        <div className="flex items-center gap-6">
-                            <div className="w-[130px] h-[130px] rounded-full bg-[#1E2433] animate-pulse flex-shrink-0" />
-                            <div className="flex flex-col gap-3 flex-1">
-                                {[1, 2, 3].map(i => <div key={i} className="h-4 bg-[#1E2433] rounded animate-pulse" />)}
-                            </div>
+            <ErrorBanner message={page.error} onRetry={page.retry} />
+            {(initial || page.items) && (
+                <div className={CARD}>
+                    <div className="flex min-h-[93px] flex-wrap items-center justify-between gap-3 border-b border-[#1E2433] px-4 py-4 sm:px-6">
+                        <h3 className="flex items-center gap-3 text-[16px] font-bold text-white">
+                            Recent Transactions
+                            <Updating show={refreshing} />
+                        </h3>
+                        <div className="flex gap-2">
+                            <Dropdown
+                                trigger={(props) => (
+                                    <Button {...props} variant="secondary" icon={<ListFilter size={14} />} className={`!text-[12px] ${status ? "!border-blue-500 !text-blue-400" : ""}`}>
+                                        {status ? STATUSES[status].label : "FILTER"}
+                                    </Button>
+                                )}
+                            >
+                                {(close) => (
+                                    <>
+                                        <p className="border-b border-[#1E2433] px-3.5 py-2 text-[11px] text-[#9CA3AF]">Filters the rows on this page</p>
+                                        {[null, ...Object.keys(STATUSES) as PaymentStatus[]].map((s) => (
+                                            <DropdownItem key={s ?? "all"} active={status === s} onClick={() => { setStatus(s); close(); }}>
+                                                {s ? STATUSES[s].label : "ALL STATUSES"}
+                                            </DropdownItem>
+                                        ))}
+                                    </>
+                                )}
+                            </Dropdown>
+                            <Button icon={<Download size={15} />} busy={exporting} onClick={exportCsv}>Export</Button>
                         </div>
-                    ) : (
-                        <DonutChart
-                            sub={stats.subscriptionRevenue}
-                            ppv={stats.ppvRevenue}
-                            free={stats.freeRevenue}
+                    </div>
+                    <div className={refreshingClass(refreshing)}>
+                        <DataTable columns={COLUMNS} minWidth={1080}>
+                            {!visible ? (
+                                [0, 1, 2, 3, 4, 5].map((i) => <TransactionRowSkeleton key={i} i={i} />)
+                            ) : visible.length === 0 ? (
+                                <EmptyRow colSpan={7}>{status && page.total > 0 ? "No transactions on this page have that status." : "No transactions found"}</EmptyRow>
+                            ) : (
+                                visible.map((txn) => <TransactionRow key={txn.id} txn={txn} />)
+                            )}
+                        </DataTable>
+                    </div>
+                    {page.total > 0 && (
+                        <Pagination
+                            currentPage={page.currentPage}
+                            totalPages={page.totalPages}
+                            reachablePages={page.reachablePages}
+                            total={page.total}
+                            pageSize={PAGE_SIZE}
+                            onPage={page.goToPage}
+                            loading={page.loading}
+                            noun="transactions"
                         />
                     )}
                 </div>
-
-                {/* Commission Breakdown */}
-                <div className="bg-[#131B2E] border border-[#1E2433] rounded-xl p-5">
-                    <p className="text-white text-[14px] font-semibold mb-4">Commission Breakdown</p>
-                    {statsLoading ? (
-                        <div className="flex flex-col gap-4">
-                            {[1, 2, 3].map(i => (
-                                <div key={i}>
-                                    <div className="h-4 bg-[#1E2433] rounded animate-pulse mb-2" />
-                                    <div className="h-1 bg-[#1E2433] rounded animate-pulse" />
-                                </div>
-                            ))}
-                        </div>
-                    ) : (
-                        <>
-                            <div className="flex flex-col gap-4">
-                                {[
-                                    { label: "Gross Platform Fees", amount: grossFees, pct: 100, color: "#3B82F6" },
-                                    { label: "Payment Processing (Stripe)", amount: stripeProcessing, pct: (stripeProcessing / maxFee) * 100, color: "#EF4444" },
-                                    { label: "Affiliate Payouts", amount: affiliatePayouts, pct: (affiliatePayouts / maxFee) * 100, color: "#F59E0B" },
-                                ].map((item) => (
-                                    <div key={item.label}>
-                                        <div className="flex justify-between items-center mb-1.5">
-                                            <span className="text-[#9CA3AF] text-[12px]">{item.label}</span>
-                                            <span className="text-white text-[12px] font-semibold">{fmt(item.amount)}</span>
-                                        </div>
-                                        <div className="w-full h-[4px] bg-[#1E2433] rounded-full overflow-hidden">
-                                            <div
-                                                className="h-full rounded-full transition-all duration-700"
-                                                style={{ width: `${Math.min(100, Math.max(0, item.pct))}%`, background: item.color }}
-                                            />
-                                        </div>
-                                    </div>
-                                ))}
-                            </div>
-                            <div className="mt-5 pt-4 border-t border-[#1E2433] flex justify-between items-center">
-                                <span className="text-[#9CA3AF] text-[13px] font-medium">Net Platform Profit</span>
-                                <span className={`text-[16px] font-bold ${netProfit >= 0 ? "text-emerald-400" : "text-red-400"}`}>
-                                    {fmt(Math.max(0, netProfit))}
-                                </span>
-                            </div>
-                        </>
-                    )}
-                </div>
-            </div>
-
-            {/* Transactions Table */}
-            <div className="bg-[#131B2E] border border-[#1E2433] rounded-xl overflow-hidden">
-                <div className="flex items-center justify-between px-5 py-4 border-b border-[#1E2433]">
-                    <h3 className="text-white text-[14px] font-semibold">Recent Transactions</h3>
-                    <div className="flex items-center gap-2">
-                        <span className="text-[#4B5563] text-[12px]">{total.toLocaleString()} total</span>
-                    </div>
-                </div>
-
-                <div className="overflow-x-auto">
-                    <table className="w-full">
-                        <thead>
-                            <tr className="border-b border-[#1E2433]">
-                                {["Transaction ID", "Creator", "Type", "Amount", "Platform Fee", "Status", "Date"].map((h) => (
-                                    <th key={h} className="text-left px-5 py-3 text-[10px] font-semibold text-[#4B5563] uppercase tracking-widest whitespace-nowrap">
-                                        {h}
-                                    </th>
-                                ))}
-                            </tr>
-                        </thead>
-                        <tbody>
-                            {loading ? (
-                                Array.from({ length: 5 }).map((_, i) => <SkeletonRow key={i} />)
-                            ) : transactions.length === 0 ? (
-                                <tr>
-                                    <td colSpan={7} className="px-5 py-12 text-center">
-                                        <div className="flex flex-col items-center gap-3 text-[#4B5563]">
-                                            <svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5"><rect x="2" y="5" width="20" height="14" rx="2" /><line x1="2" y1="10" x2="22" y2="10" /></svg>
-                                            <p className="text-[13px]">No transactions found</p>
-                                        </div>
-                                    </td>
-                                </tr>
-                            ) : (
-                                transactions.map((txn) => {
-                                    const typeStyle = TYPE_STYLES[txn.monetization_strategy] ?? TYPE_STYLES.free;
-                                    const statusStyle = STATUS_STYLES[txn.status] ?? STATUS_STYLES.initiated;
-                                    const platformFee = txn.amount * PLATFORM_COMMISSION_RATE;
-                                    return (
-                                        <tr key={txn.id} className="border-b border-[#1E2433] hover:bg-white/[0.02] transition-colors">
-                                            <td className="px-5 py-4 font-mono text-[12px] text-[#6B7280] whitespace-nowrap">
-                                                #{txn.payment_id.slice(0, 10).toUpperCase()}
-                                            </td>
-                                            <td className="px-5 py-4">
-                                                <div className="flex items-center gap-2.5">
-                                                    <div className="w-7 h-7 rounded-full bg-blue-600/20 border border-blue-600/30 flex items-center justify-center text-[10px] font-bold text-blue-400 flex-shrink-0">
-                                                        {txn.creatorInitials}
-                                                    </div>
-                                                    <span className="text-white text-[13px] font-medium whitespace-nowrap">{txn.creatorName}</span>
-                                                </div>
-                                            </td>
-                                            <td className="px-5 py-4">
-                                                <span className={`text-[10px] font-bold px-2.5 py-1 rounded ${typeStyle.bg} ${typeStyle.text} tracking-wider`}>
-                                                    {typeStyle.label}
-                                                </span>
-                                            </td>
-                                            <td className="px-5 py-4 text-white text-[13px] font-semibold whitespace-nowrap">
-                                                {fmt(txn.amount)}
-                                            </td>
-                                            <td className="px-5 py-4 text-[#9CA3AF] text-[13px] whitespace-nowrap">
-                                                {fmt(platformFee)}
-                                            </td>
-                                            <td className="px-5 py-4">
-                                                <span className={`text-[10px] font-bold px-2.5 py-1 rounded ${statusStyle.bg} ${statusStyle.text} tracking-wider`}>
-                                                    {statusStyle.label}
-                                                </span>
-                                            </td>
-                                            <td className="px-5 py-4 text-[#6B7280] text-[12px] whitespace-nowrap">
-                                                {formatDate(txn.created_at)}
-                                            </td>
-                                        </tr>
-                                    );
-                                })
-                            )}
-                        </tbody>
-                    </table>
-                </div>
-
-                {/* Pagination */}
-                {!loading && total > 0 && (
-                    <div className="flex items-center justify-between px-5 py-4 border-t border-[#1E2433]">
-                        <p className="text-[12px] text-[#6B7280]">
-                            Showing <span className="text-white font-medium">{from} – {to}</span> of{" "}
-                            <span className="text-white font-medium">{total.toLocaleString()}</span> transactions
-                        </p>
-                        <div className="flex items-center gap-1">
-                            <button
-                                onClick={prevPage}
-                                disabled={!hasPrev || loading}
-                                className="w-7 h-7 rounded-lg border border-[#1E2433] bg-[#0D1117] flex items-center justify-center text-[#6B7280] hover:text-white hover:border-[#2E3A4E] disabled:opacity-30 disabled:cursor-not-allowed transition-all"
-                            >
-                                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><polyline points="15 18 9 12 15 6" /></svg>
-                            </button>
-                            {Array.from({ length: Math.min(totalPages, 5) }, (_, i) => {
-                                let p: number;
-                                if (totalPages <= 5) {
-                                    p = i + 1;
-                                } else if (currentPage <= 3) {
-                                    p = i + 1;
-                                } else if (currentPage >= totalPages - 2) {
-                                    p = totalPages - 4 + i;
-                                } else {
-                                    p = currentPage - 2 + i;
-                                }
-                                return (
-                                    <button
-                                        key={p}
-                                        className={`w-7 h-7 rounded-lg text-[12px] font-medium transition-all ${p === currentPage
-                                            ? "bg-blue-600 text-white border border-blue-500"
-                                            : "border border-[#1E2433] bg-[#0D1117] text-[#6B7280] hover:text-white hover:border-[#2E3A4E]"
-                                            }`}
-                                    >
-                                        {p}
-                                    </button>
-                                );
-                            })}
-                            <button
-                                onClick={nextPage}
-                                disabled={!hasNext || loading}
-                                className="w-7 h-7 rounded-lg border border-[#1E2433] bg-[#0D1117] flex items-center justify-center text-[#6B7280] hover:text-white hover:border-[#2E3A4E] disabled:opacity-30 disabled:cursor-not-allowed transition-all"
-                            >
-                                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><polyline points="9 18 15 12 9 6" /></svg>
-                            </button>
-                        </div>
-                    </div>
-                )}
-            </div>
+            )}
         </AdminLayout>
     );
 }
-
-const PLATFORM_COMMISSION_RATE = 0.15;

@@ -1,138 +1,107 @@
 "use client";
 
-import { useState, useEffect, useCallback } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
     contentModerationService,
-    ModerationVideo,
+    ModerationPage,
+    ModerationPriority,
     ModerationStats,
     TabFilter,
 } from "./services/content.service";
 
 const PAGE_SIZE = 10;
 
+export interface ModerationView {
+    tab: TabFilter;
+    priority: ModerationPriority | null;
+    page: number;
+}
+
 export function useContentModeration() {
-    const [stats, setStats] = useState<ModerationStats>({
-        pendingReviews: 0,
-        reportedVideos: 0,
-        avgWaitMinutes: 0,
-        pendingDelta: 0,
-        reportedDelta: 0,
-        avgWaitDelta: 0,
-    });
-    const [videos, setVideos] = useState<ModerationVideo[]>([]);
-    const [total, setTotal] = useState(0);
-    const [loading, setLoading] = useState(true);
+    const [stats, setStats] = useState<ModerationStats | null>(null);
     const [statsLoading, setStatsLoading] = useState(true);
+    const [statsError, setStatsError] = useState<string | null>(null);
+    const [data, setData] = useState<ModerationPage | null>(null);
+    const [loading, setLoading] = useState(true);
     const [error, setError] = useState<string | null>(null);
-    const [activeTab, setActiveTab] = useState<TabFilter>("all");
+    const [view, setView] = useState<ModerationView>({ tab: "all", priority: null, page: 1 });
     const [searchQuery, setSearchQuery] = useState("");
+    const request = useRef(0);
 
     const loadStats = useCallback(async () => {
         setStatsLoading(true);
-        const s = await contentModerationService.getModerationStats();
-        setStats(s);
-        setStatsLoading(false);
+        setStatsError(null);
+        try {
+            setStats(await contentModerationService.getModerationStats());
+        } catch (e: any) {
+            setStatsError(e.message || "Failed to load moderation stats");
+        } finally {
+            setStatsLoading(false);
+        }
     }, []);
 
-    const loadVideos = useCallback(async (tab: TabFilter) => {
+    const loadVideos = useCallback(async () => {
+        const id = ++request.current;
         setLoading(true);
         setError(null);
         try {
-            const result = await contentModerationService.getModerationVideos(tab, PAGE_SIZE, null);
-            setVideos(result.videos);
-            setTotal(result.total);
+            const result = await contentModerationService.getModerationVideos(view.tab, view.priority, view.page, PAGE_SIZE);
+            if (id !== request.current) return;
+            setData(result);
+            // The last video on the last page was just handled: step back a page.
+            const lastPage = Math.max(1, Math.ceil(result.total / PAGE_SIZE));
+            if (view.page > lastPage) setView((v) => ({ ...v, page: lastPage }));
         } catch (e: any) {
-            setError(e.message || "Failed to load reports");
+            if (id === request.current) setError(e.message || "Failed to load reports");
         } finally {
-            setLoading(false);
+            if (id === request.current) setLoading(false);
         }
-    }, []);
+    }, [view]);
 
-    useEffect(() => {
+    useEffect(() => { loadStats(); }, [loadStats]);
+    useEffect(() => { loadVideos(); }, [loadVideos]);
+
+    const reload = useCallback(() => {
         loadStats();
-        loadVideos(activeTab);
-    }, []);
+        loadVideos();
+    }, [loadStats, loadVideos]);
 
-    const switchTab = useCallback((tab: TabFilter) => {
-        setActiveTab(tab);
-        loadVideos(tab);
-    }, [loadVideos]);
-
-    const approveVideo = useCallback(async (videoId: string): Promise<boolean> => {
+    /** Runs a moderation action, then refreshes the queue. Returns whether it worked. */
+    const run = async (action: Promise<void>): Promise<boolean> => {
         try {
-            await contentModerationService.approveVideo(videoId);
-            setVideos((prev) => prev.filter((v) => v.videoId !== videoId));
-            setTotal((t) => t - 1);
-            await loadStats();
-            return true;
-        } catch {
+            await action;
+        } catch (e) {
+            console.error("Moderation action failed:", e);
             return false;
         }
-    }, [loadStats]);
-
-    const rejectVideo = useCallback(async (videoId: string, reason: string): Promise<boolean> => {
-        try {
-            await contentModerationService.rejectVideo(videoId, reason);
-            setVideos((prev) => prev.filter((v) => v.videoId !== videoId));
-            setTotal((t) => t - 1);
-            await loadStats();
-            return true;
-        } catch {
-            return false;
-        }
-    }, [loadStats]);
-
-    const dismissReport = useCallback(async (reportId: string, videoId: string): Promise<boolean> => {
-        try {
-            await contentModerationService.dismissReport(reportId);
-            setVideos((prev) =>
-                prev.map((v) => {
-                    if (v.videoId !== videoId) return v;
-                    const updated = v.reports.filter((r) => r.id !== reportId);
-                    if (updated.length === 0) return null as any;
-                    return { ...v, reports: updated, reportCount: updated.length };
-                }).filter(Boolean)
-            );
-            return true;
-        } catch {
-            return false;
-        }
-    }, []);
-
-    const filteredVideos = videos.filter((v) => {
-        if (!searchQuery.trim()) return true;
-        const q = searchQuery.toLowerCase();
-        return (
-            v.title.toLowerCase().includes(q) ||
-            v.creatorName.toLowerCase().includes(q) ||
-            v.creatorHandle.toLowerCase().includes(q)
-        );
-    });
-
-    const tabCounts = {
-        all: total,
-        reported: videos.filter((v) => v.reportCount > 0).length,
-        "high-priority": videos.filter((v) => v.priority === "critical").length,
+        reload();
+        return true;
     };
+
+    const q = searchQuery.trim().toLowerCase();
+    const videos = data && data.videos.filter((v) =>
+        [v.title, v.creatorName, v.creatorHandle].some((text) => text.toLowerCase().includes(q))
+    );
 
     return {
         stats,
         statsLoading,
-        videos: filteredVideos,
-        total,
+        statsError,
+        videos,
+        total: data?.total ?? 0,
+        tabCounts: data?.tabCounts,
         loading,
         error,
-        activeTab,
+        view,
+        /** Changes the tab or priority filter and goes back to page 1. */
+        setFilter: (patch: Partial<Omit<ModerationView, "page">>) => setView((v) => ({ ...v, ...patch, page: 1 })),
+        setPage: (page: number) => setView((v) => ({ ...v, page })),
+        pageSize: PAGE_SIZE,
         searchQuery,
         setSearchQuery,
-        switchTab,
-        approveVideo,
-        rejectVideo,
-        dismissReport,
-        reload: () => {
-            loadStats();
-            loadVideos(activeTab);
-        },
-        tabCounts,
+        reload,
+        approveVideo: (videoId: string) => run(contentModerationService.approveVideo(videoId)),
+        rejectVideo: (videoId: string, reason: string) => run(contentModerationService.rejectVideo(videoId, reason)),
+        dismissReport: (reportId: string) => run(contentModerationService.dismissReport(reportId)),
     };
 }

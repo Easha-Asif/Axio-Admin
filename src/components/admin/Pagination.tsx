@@ -1,87 +1,66 @@
+import { ChevronLeft, ChevronRight } from "lucide-react";
+
 interface PaginationProps {
     currentPage: number;
     totalPages: number;
     total: number;
     pageSize: number;
-    hasPrev: boolean;
-    hasNext: boolean;
-    onPrev: () => void;
-    onNext: () => void;
-    onPage?: (page: number) => void;
+    onPage: (page: number) => void;
+    /** Highest page that can be opened directly. Defaults to all of them. */
+    reachablePages?: number;
     loading?: boolean;
+    /** What is being counted, such as "creators". */
+    noun: string;
 }
 
+function visiblePages(current: number, total: number): (number | "...")[] {
+    if (total <= 5) return Array.from({ length: total }, (_, i) => i + 1);
+    const pages: (number | "...")[] = [1];
+    if (current > 3) pages.push("...");
+    for (let i = Math.max(2, current - 1); i <= Math.min(total - 1, current + 1); i++) pages.push(i);
+    if (current < total - 2) pages.push("...");
+    pages.push(total);
+    return pages;
+}
+
+const BUTTON = "flex size-[32px] cursor-pointer items-center justify-center rounded-[8px] border text-[12px] font-medium transition-colors disabled:cursor-not-allowed";
+const IDLE = "border-[#1E2433] text-[#9CA3AF] hover:border-[#2E3A4E] hover:text-white disabled:opacity-40";
+
 export default function Pagination({
-    currentPage,
-    totalPages,
-    total,
-    pageSize,
-    hasPrev,
-    hasNext,
-    onPrev,
-    onNext,
-    loading,
+    currentPage, totalPages, total, pageSize, onPage, reachablePages = totalPages, loading, noun,
 }: PaginationProps) {
     const from = (currentPage - 1) * pageSize + 1;
     const to = Math.min(currentPage * pageSize, total);
 
-    const visiblePages = () => {
-        const pages: (number | "...")[] = [];
-        if (totalPages <= 5) {
-            for (let i = 1; i <= totalPages; i++) pages.push(i);
-        } else {
-            pages.push(1);
-            if (currentPage > 3) pages.push("...");
-            for (let i = Math.max(2, currentPage - 1); i <= Math.min(totalPages - 1, currentPage + 1); i++) {
-                pages.push(i);
-            }
-            if (currentPage < totalPages - 2) pages.push("...");
-            pages.push(totalPages);
-        }
-        return pages;
-    };
-
     return (
-        <div className="flex items-center justify-between pt-4 border-t border-[#1E2433]">
-            <p className="text-[12px] text-[#6B7280]">
-                Showing <span className="text-white font-medium">{from} – {to}</span> of{" "}
-                <span className="text-white font-medium">{total.toLocaleString()}</span> creators
+        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[#1E2433] px-4 py-4 sm:px-6">
+            <p className="text-[12px] text-[#9CA3AF]">
+                Showing {from} - {to} of {total.toLocaleString("en-US")} {noun}
             </p>
-
-            <div className="flex items-center gap-1">
-                <button
-                    onClick={onPrev}
-                    disabled={!hasPrev || loading}
-                    className="w-7 h-7 rounded-lg border border-[#1E2433] bg-[#131B2E] flex items-center justify-center text-[#6B7280] hover:text-white hover:border-[#2E3A4E] disabled:opacity-30 disabled:cursor-not-allowed transition-all"
-                >
-                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><polyline points="15 18 9 12 15 6" /></svg>
+            <nav aria-label="Pagination" className="flex items-center gap-1">
+                <button type="button" aria-label="Previous page" disabled={currentPage <= 1 || loading} onClick={() => onPage(currentPage - 1)} className={`${BUTTON} ${IDLE}`}>
+                    <ChevronLeft size={14} />
                 </button>
-
-                {visiblePages().map((p, i) =>
+                {visiblePages(currentPage, totalPages).map((p, i) =>
                     p === "..." ? (
-                        <span key={`ellipsis-${i}`} className="w-7 h-7 flex items-center justify-center text-[#4B5563] text-[12px]">…</span>
+                        <span key={`gap-${i}`} className="w-[24px] text-center text-[12px] text-[#6B7280]">…</span>
                     ) : (
                         <button
                             key={p}
-                            className={`w-7 h-7 rounded-lg text-[12px] font-medium transition-all
-                                ${p === currentPage
-                                    ? "bg-blue-600 text-white border border-blue-500"
-                                    : "border border-[#1E2433] bg-[#131B2E] text-[#6B7280] hover:text-white hover:border-[#2E3A4E]"
-                                }`}
+                            type="button"
+                            aria-current={p === currentPage ? "page" : undefined}
+                            disabled={loading || p > reachablePages}
+                            onClick={() => p !== currentPage && onPage(p)}
+                            className={`${BUTTON} ${p === currentPage ? "border-blue-600 bg-blue-600 text-white" : IDLE}`}
                         >
                             {p}
                         </button>
                     )
                 )}
-
-                <button
-                    onClick={onNext}
-                    disabled={!hasNext || loading}
-                    className="w-7 h-7 rounded-lg border border-[#1E2433] bg-[#131B2E] flex items-center justify-center text-[#6B7280] hover:text-white hover:border-[#2E3A4E] disabled:opacity-30 disabled:cursor-not-allowed transition-all"
-                >
-                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><polyline points="9 18 15 12 9 6" /></svg>
+                <button type="button" aria-label="Next page" disabled={currentPage >= totalPages || loading} onClick={() => onPage(currentPage + 1)} className={`${BUTTON} ${IDLE}`}>
+                    <ChevronRight size={14} />
                 </button>
-            </div>
+            </nav>
         </div>
     );
 }
