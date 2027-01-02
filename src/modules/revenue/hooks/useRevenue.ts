@@ -1,39 +1,38 @@
-import { useCallback, useEffect, useState } from "react";
-import { DocumentSnapshot } from "firebase/firestore";
-import { DateRange } from "@/lib/dateRange";
-import { useCursorPagination } from "@/lib/useCursorPagination";
-import { RevenueRecord, revenueService } from "../services/revenue.service";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { Sale, SaleLookup } from "../normalize";
+import { revenueService } from "../services/revenue.service";
 
-const PAGE_SIZE = 10;
+/** One set of sales that loads on request and keeps its data on screen while reloading. */
+function useSales(status: "paid" | "all", lookup: SaleLookup, enabled: boolean) {
+    const [sales, setSales] = useState<Sale[] | null>(null);
+    const [loading, setLoading] = useState(false);
+    const [error, setError] = useState<string | null>(null);
 
-export const useRevenue = (range: DateRange) => {
-    const [records, setRecords] = useState<RevenueRecord[] | null>(null);
-    const [recordsError, setRecordsError] = useState<string | null>(null);
-
-    const loadRecords = useCallback(async () => {
-        setRecordsError(null);
+    const load = useCallback(async () => {
+        setLoading(true);
+        setError(null);
         try {
-            setRecords(await revenueService.getRevenueRecords());
+            setSales(await revenueService.getSales({ lookup, status, names: true }));
         } catch (e: any) {
-            setRecordsError(e.message || "Failed to load revenue stats");
+            setError(e.message || "Failed to load transactions");
+        } finally {
+            setLoading(false);
         }
-    }, []);
+    }, [lookup, status]);
 
-    useEffect(() => { loadRecords(); }, [loadRecords]);
+    useEffect(() => { if (enabled) load(); }, [enabled, load]);
 
-    const fetcher = useCallback(
-        async (cursor: DocumentSnapshot | null) => {
-            const { transactions, lastDoc, total } = await revenueService.getTransactions(PAGE_SIZE, cursor, range);
-            return { items: transactions, lastDoc, total };
-        },
-        [range]
-    );
+    return { sales, loading, error, load };
+}
 
-    return {
-        records,
-        recordsError,
-        loadRecords,
-        transactions: useCursorPagination(fetcher, PAGE_SIZE),
-        PAGE_SIZE,
-    };
+/**
+ * Paid sales for the totals. Everything else (abandoned, failed…) is only read when
+ * `needAll` is set, because the default view never shows it.
+ */
+export const useRevenue = (needAll: boolean) => {
+    const lookup = useRef<SaleLookup>(null);
+    lookup.current ??= new SaleLookup();
+    const paid = useSales("paid", lookup.current, true);
+    const all = useSales("all", lookup.current, needAll);
+    return { paid, all };
 };

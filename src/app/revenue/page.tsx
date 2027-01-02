@@ -1,69 +1,33 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import toast from "react-hot-toast";
-import { Copy, Download, ListFilter } from "lucide-react";
+import { AlertTriangle } from "lucide-react";
+import Link from "next/link";
 import AdminLayout from "@/components/admin/AdminLayout";
 import DataTable, { CARD, CELL, EmptyRow, ROW } from "@/components/admin/DataTable";
 import PageHeader from "@/components/admin/PageHeader";
-import Pagination from "@/components/admin/Pagination";
-import { Button } from "@/components/ui/Button";
 import { DateRangePicker } from "@/components/ui/DateRangePicker";
-import { Dropdown, DropdownItem } from "@/components/ui/Dropdown";
-import { ErrorBanner, refreshingClass, Updating } from "@/components/ui/LoadState";
+import { ErrorBanner } from "@/components/ui/LoadState";
 import { Skeleton } from "@/components/ui/Skeleton";
-import { downloadCsv } from "@/lib/csv";
 import { ALL_TIME, DateRange } from "@/lib/dateRange";
-import { formatCompact, formatDate, formatMoney } from "@/lib/format";
+import { formatCompact, formatMoney } from "@/lib/format";
 import { useRevenue } from "@/modules/revenue/hooks/useRevenue";
-import {
-    computeRevenueStats,
-    MonetizationStrategy,
-    PaymentStatus,
-    PLATFORM_COMMISSION_RATE,
-    RevenueRecord,
-    revenueService,
-    RevenueStats,
-    RevenueTransaction,
-} from "@/modules/revenue/services/revenue.service";
-
-const TYPES: Record<MonetizationStrategy, { label: string; classes: string }> = {
-    free: { label: "FREE", classes: "bg-emerald-500/10 text-emerald-400" },
-    pay_per_view: { label: "PPV", classes: "bg-amber-500/10 text-amber-400" },
-    subscription: { label: "SUBSCRIPTION", classes: "bg-blue-500/10 text-blue-400" },
-};
-
-const STATUSES: Record<PaymentStatus, { label: string; classes: string }> = {
-    initiated: { label: "INITIATED", classes: "bg-[#1E2433] text-[#9CA3AF]" },
-    completed: { label: "COMPLETED", classes: "bg-emerald-500/10 text-emerald-400" },
-    paid: { label: "PAID", classes: "bg-emerald-500/10 text-emerald-400" },
-    cancel: { label: "CANCELLED", classes: "bg-red-500/10 text-red-400" },
-};
-
-const COLUMNS = [
-    { label: "Transaction ID", width: "w-[15%]" },
-    { label: "Creator", width: "w-[19%]" },
-    { label: "Type", width: "w-[15%]" },
-    { label: "Gross Amount", width: "w-[14%]", align: "right" as const },
-    { label: "Platform fee", width: "w-[14%]", align: "right" as const },
-    { label: "Status", width: "w-[13%]", align: "center" as const },
-    { label: "Action", width: "w-[10%]", align: "center" as const },
-];
+import { Sale } from "@/modules/revenue/normalize";
+import { computeRevenueStats, CreatorRevenue, revenueByCreator, RevenueStats } from "@/modules/revenue/services/revenue.service";
+import { creatorLabel } from "./components/saleLabels";
+import Transactions, { StatusFilter } from "./components/Transactions";
 
 const PANEL = "min-w-0 rounded-[12px] border border-[#1E2433] bg-[#131B2E] p-4 sm:p-6";
-const BADGE = "inline-flex h-[22px] items-center rounded-[4px] px-2 text-[10px] font-bold tracking-[0.05em]";
-
-const transactionId = (t: RevenueTransaction) => `#${t.payment_id.slice(0, 10).toUpperCase()}`;
 
 /** Stats for each of the last six calendar months, oldest first. */
-function lastSixMonths(records: RevenueRecord[]) {
+function lastSixMonths(sales: Sale[]) {
     const now = new Date();
     return Array.from({ length: 6 }, (_, i) => {
         const from = new Date(now.getFullYear(), now.getMonth() - 5 + i, 1);
         const to = new Date(now.getFullYear(), now.getMonth() - 4 + i, 0, 23, 59, 59, 999);
         return {
             label: from.toLocaleDateString("en-US", { month: "short", year: "numeric" }),
-            stats: computeRevenueStats(records, { from, to }),
+            stats: computeRevenueStats(sales, { from, to }),
         };
     });
 }
@@ -125,11 +89,11 @@ const RADIUS = 68;
 const CIRCUMFERENCE = 2 * Math.PI * RADIUS;
 
 function Distribution({ stats }: { stats?: RevenueStats }) {
-    const total = stats?.totalGrossRevenue ?? 0;
+    const total = stats?.gross ?? 0;
     const segments = [
-        { label: "Subscriptions", value: stats?.subscriptionRevenue ?? 0, color: "#3B82F6" },
-        { label: "Pay Per View", value: stats?.ppvRevenue ?? 0, color: "#8B5CF6" },
-        { label: "Free", value: stats?.freeRevenue ?? 0, color: "#F59E0B" },
+        { label: "New subscriptions", value: stats?.byType.subscription ?? 0, color: "#3B82F6" },
+        { label: "Renewals", value: stats?.byType.subscription_renewal ?? 0, color: "#8B5CF6" },
+        { label: "Pay-per-view", value: stats?.byType.pay_per_view ?? 0, color: "#F59E0B" },
     ].map((s) => ({ ...s, share: total > 0 ? s.value / total : 0 }));
 
     return (
@@ -175,19 +139,21 @@ function Distribution({ stats }: { stats?: RevenueStats }) {
 
 // ── Commission breakdown ───────────────────────────────────────────────────
 
-function CommissionBreakdown({ records }: { records: RevenueRecord[] | null }) {
+/** Cost estimates, not recorded data: Stripe's standard card pricing and an assumed affiliate share. */
+const ESTIMATES = { stripePercent: 2.9, stripeCentsPerSale: 30, affiliatePercent: 1.5 };
+
+function CommissionBreakdown({ sales }: { sales: Sale[] | null }) {
     const [year, setYear] = useState<number | null>(null);
-    const years = [...new Set([new Date().getFullYear(), ...(records ?? []).flatMap((r) => (r.date ? [r.date.getFullYear()] : []))])].sort((a, b) => b - a);
-    const stats = records && computeRevenueStats(
-        records,
+    const years = [...new Set([new Date().getFullYear(), ...(sales ?? []).flatMap((r) => (r.date ? [r.date.getFullYear()] : []))])].sort((a, b) => b - a);
+    const stats = sales && computeRevenueStats(
+        sales,
         year ? { from: new Date(year, 0, 1), to: new Date(year, 11, 31, 23, 59, 59, 999) } : ALL_TIME
     );
 
-    const gross = stats?.totalGrossRevenue ?? 0;
-    const fees = stats?.netPlatformCommission ?? 0;
-    // Estimates: Stripe's standard rate (2.9% + $0.30) and a 1.5% affiliate share.
-    const processing = gross * 0.029 + (stats?.transactionCount ?? 0) * 0.3;
-    const affiliates = gross * 0.015;
+    const gross = stats?.gross ?? 0;
+    const fees = stats?.platformFee ?? 0;
+    const processing = (gross * ESTIMATES.stripePercent + (stats?.sales ?? 0) * ESTIMATES.stripeCentsPerSale) / 100;
+    const affiliates = gross * (ESTIMATES.affiliatePercent / 100);
     const profit = fees - processing - affiliates;
 
     return (
@@ -207,8 +173,8 @@ function CommissionBreakdown({ records }: { records: RevenueRecord[] | null }) {
             <div className="space-y-6">
                 {[
                     { label: "Gross Platform Fees", amount: fees, color: "#3B82F6" },
-                    { label: "Payment Processing (Stripe)", amount: processing, color: "#EF4444" },
-                    { label: "Affiliate Payouts", amount: affiliates, color: "#F59E0B" },
+                    { label: "Payment Processing (Stripe, est.)", amount: processing, color: "#EF4444" },
+                    { label: "Affiliate Payouts (est.)", amount: affiliates, color: "#F59E0B" },
                 ].map((item, i) => (
                     <div key={item.label}>
                         <div className="mb-2 flex h-[20px] items-center justify-between gap-3 text-[14px]">
@@ -228,7 +194,7 @@ function CommissionBreakdown({ records }: { records: RevenueRecord[] | null }) {
                 ))}
             </div>
             <div className="mt-6 flex items-center justify-between gap-3 border-t border-[#1E2433] pt-4">
-                <span className="text-[14px] font-semibold text-white">Net Platform Profit</span>
+                <span className="text-[14px] font-semibold text-white">Net Platform Profit (est.)</span>
                 <span className="flex h-[28px] items-center text-[20px] font-bold">
                     {stats
                         ? <span className={profit >= 0 ? "text-emerald-400" : "text-red-400"}>{formatMoney(profit)}</span>
@@ -239,65 +205,73 @@ function CommissionBreakdown({ records }: { records: RevenueRecord[] | null }) {
     );
 }
 
-// ── Transactions ───────────────────────────────────────────────────────────
+// ── Revenue by creator ─────────────────────────────────────────────────────
 
-function TransactionRow({ txn }: { txn: RevenueTransaction }) {
-    const type = TYPES[txn.monetization_strategy] ?? TYPES.free;
-    const status = STATUSES[txn.status] ?? STATUSES.initiated;
+const CREATOR_COLUMNS = [
+    { label: "Creator", width: "w-[34%]" },
+    { label: "Sales", width: "w-[12%]", align: "right" as const },
+    { label: "Gross", width: "w-[18%]", align: "right" as const },
+    { label: "Platform fee", width: "w-[18%]", align: "right" as const },
+    { label: "Creator earnings", width: "w-[18%]", align: "right" as const },
+];
+const TOP_CREATORS = 5;
 
-    const copyId = async () => {
-        try {
-            await navigator.clipboard.writeText(txn.payment_id);
-            toast.success("Payment ID copied");
-        } catch {
-            toast.error("Couldn't copy the payment ID");
-        }
-    };
-
+function CreatorTable({ rows }: { rows?: CreatorRevenue[] }) {
+    const [showAll, setShowAll] = useState(false);
+    const number = `text-right text-[14px] whitespace-nowrap tabular-nums ${CELL}`;
     return (
-        <tr className={`${ROW} transition-colors hover:bg-white/[0.02]`}>
-            <td className={`h-[64px] whitespace-nowrap ${CELL}`}>
-                <p className="text-[14px] leading-[20px] font-medium text-[#D1D5DB]">{transactionId(txn)}</p>
-                <p className="text-[11px] leading-[14px] text-[#9CA3AF]">{formatDate(txn.created_at)}</p>
-            </td>
-            <td className={CELL}>
-                <div className="flex items-center gap-3">
-                    <span className="flex size-[32px] shrink-0 items-center justify-center rounded-full bg-blue-600/20 text-[11px] font-bold text-blue-400">{txn.creatorInitials}</span>
-                    <span className="min-w-0 truncate text-[14px] font-medium text-white">{txn.creatorName}</span>
-                </div>
-            </td>
-            <td className={CELL}><span className={`${BADGE} ${type.classes}`}>{type.label}</span></td>
-            <td className={`text-right text-[14px] font-semibold whitespace-nowrap text-white tabular-nums ${CELL}`}>{formatMoney(txn.amount)}</td>
-            <td className={`text-right text-[14px] whitespace-nowrap text-[#9CA3AF] tabular-nums ${CELL}`}>{formatMoney(txn.amount * PLATFORM_COMMISSION_RATE)}</td>
-            <td className={`text-center ${CELL}`}><span className={`${BADGE} ${status.classes}`}>{status.label}</span></td>
-            <td className={`text-center ${CELL}`}>
-                <button type="button" aria-label="Copy payment ID" title="Copy payment ID" onClick={copyId} className="cursor-pointer rounded-[6px] p-1.5 text-[#9CA3AF] hover:bg-[#1E2433] hover:text-white">
-                    <Copy size={15} />
-                </button>
-            </td>
-        </tr>
+        <div className={`mb-8 ${CARD}`}>
+            <div className="flex min-h-[69px] items-center justify-between gap-3 border-b border-[#1E2433] px-4 sm:px-6">
+                <h3 className="text-[16px] font-bold text-white">Revenue by Creator</h3>
+                {rows && rows.length > TOP_CREATORS && (
+                    <button type="button" onClick={() => setShowAll(!showAll)} className="cursor-pointer text-[12px] font-semibold text-blue-400 hover:text-blue-300">
+                        {showAll ? `Show top ${TOP_CREATORS}` : `Show all ${rows.length}`}
+                    </button>
+                )}
+            </div>
+            <DataTable columns={CREATOR_COLUMNS} minWidth={820}>
+                {!rows ? (
+                    [0, 1, 2].map((i) => (
+                        <tr key={i} className={ROW}>
+                            <td className={`h-[56px] ${CELL}`}><Skeleton className={`h-[12px] ${["w-[140px]", "w-[112px]", "w-[126px]"][i]}`} /></td>
+                            {["w-[20px]", "w-[70px]", "w-[56px]", "w-[64px]"].map((w) => <td key={w} className={CELL}><Skeleton className={`ml-auto h-[12px] ${w}`} /></td>)}
+                        </tr>
+                    ))
+                ) : rows.length === 0 ? (
+                    <EmptyRow colSpan={5}>No paid sales in this period.</EmptyRow>
+                ) : (
+                    (showAll ? rows : rows.slice(0, TOP_CREATORS)).map((c) => (
+                        <tr key={c.creatorId} className={ROW}>
+                            <td className={`h-[56px] ${CELL}`}><p title={creatorLabel(c)} className="truncate text-[14px] font-medium text-white">{creatorLabel(c)}</p></td>
+                            <td className={`text-[#D1D5DB] ${number}`}>{c.sales}</td>
+                            <td className={`font-semibold text-white ${number}`}>{formatMoney(c.gross)}</td>
+                            <td className={`text-[#9CA3AF] ${number}`}>{formatMoney(c.platformFee)}</td>
+                            <td className={`text-[#D1D5DB] ${number}`}>{formatMoney(c.creatorEarnings)}</td>
+                        </tr>
+                    ))
+                )}
+            </DataTable>
+        </div>
     );
 }
 
-function TransactionRowSkeleton({ i }: { i: number }) {
+/** Says so when the totals can't include everything, instead of quietly showing less. */
+function DataNotice({ stats }: { stats?: RevenueStats }) {
+    if (!stats?.missingAmount && !stats?.missingFee) return null;
+    const count = (n: number) => `${n} paid ${n === 1 ? "sale" : "sales"}`;
     return (
-        <tr className={ROW}>
-            <td className={`h-[64px] ${CELL}`}>
-                <Skeleton className="h-[12px] w-[96px]" />
-                <Skeleton className={`mt-[9px] h-[9px] ${["w-[66px]", "w-[72px]", "w-[60px]"][i % 3]}`} />
-            </td>
-            <td className={CELL}>
-                <div className="flex items-center gap-3">
-                    <Skeleton className="size-[32px] shrink-0 rounded-full" />
-                    <Skeleton className={`h-[12px] ${["w-[86px]", "w-[104px]", "w-[70px]", "w-[118px]", "w-[92px]", "w-[78px]"][i]}`} />
-                </div>
-            </td>
-            <td className={CELL}><Skeleton className={`h-[22px] rounded-[4px] ${["w-[46px]", "w-[104px]", "w-[42px]"][i % 3]}`} /></td>
-            <td className={CELL}><Skeleton className={`ml-auto h-[12px] ${["w-[58px]", "w-[50px]", "w-[72px]"][i % 3]}`} /></td>
-            <td className={CELL}><Skeleton className="ml-auto h-[12px] w-[46px]" /></td>
-            <td className={CELL}><Skeleton className="mx-auto h-[22px] w-[67px] rounded-[4px]" /></td>
-            <td className={CELL}><Skeleton className="mx-auto size-[26px] rounded-[6px]" /></td>
-        </tr>
+        <div role="status" className="mb-6 flex items-start gap-2 rounded-[8px] border border-amber-500/30 bg-amber-500/10 p-3 text-[13px] leading-[18px] text-amber-300">
+            <AlertTriangle size={15} className="mt-[1px] shrink-0" />
+            <div className="space-y-1">
+                {stats.missingAmount > 0 && <p>{count(stats.missingAmount)} without a recorded amount. These totals don&apos;t include that money.</p>}
+                {stats.missingFee > 0 && (
+                    <p>
+                        {count(stats.missingFee)} without a saved fee, and no platform fee is set, so fees and earnings are too low.{" "}
+                        <Link href="/settings" className="font-semibold underline">Set the fee</Link>
+                    </p>
+                )}
+            </div>
+        </div>
     );
 }
 
@@ -305,111 +279,38 @@ function TransactionRowSkeleton({ i }: { i: number }) {
 
 export default function RevenuePage() {
     const [range, setRange] = useState<DateRange>(ALL_TIME);
-    const { records, recordsError, loadRecords, transactions: page, PAGE_SIZE } = useRevenue(range);
-    const [status, setStatus] = useState<PaymentStatus | null>(null);
-    const [exporting, setExporting] = useState(false);
+    const [status, setStatus] = useState<StatusFilter>("paid");
+    const revenue = useRevenue(status !== "paid");
+    const { sales, error, load } = revenue.paid;
 
-    const stats = useMemo(() => (records ? computeRevenueStats(records, range) : undefined), [records, range]);
-    const months = useMemo(() => (records ? lastSixMonths(records) : undefined), [records]);
+    const stats = useMemo(() => (sales ? computeRevenueStats(sales, range) : undefined), [sales, range]);
+    const creators = useMemo(() => (sales ? revenueByCreator(sales, range) : undefined), [sales, range]);
+    const months = useMemo(() => (sales ? lastSixMonths(sales) : undefined), [sales]);
     const monthly = (pick: (s: RevenueStats) => number) => months?.map((m) => ({ label: m.label, value: pick(m.stats) }));
-
-    const initial = !page.items && !page.error;
-    const refreshing = page.loading && !!page.items;
-    const visible = page.items?.filter((t) => !status || t.status === status);
-
-    const exportCsv = async () => {
-        setExporting(true);
-        try {
-            const all = await revenueService.getAllTransactions(range);
-            downloadCsv("transactions", [
-                ["Payment ID", "Date", "Creator", "Type", "Gross Amount", "Platform Fee", "Status"],
-                ...all.filter((t) => !status || t.status === status).map((t) => [
-                    t.payment_id, formatDate(t.created_at), t.creatorName, (TYPES[t.monetization_strategy] ?? TYPES.free).label,
-                    t.amount, Number((t.amount * PLATFORM_COMMISSION_RATE).toFixed(2)), (STATUSES[t.status] ?? STATUSES.initiated).label,
-                ]),
-            ]);
-        } catch (e) {
-            console.error("Transactions export failed:", e);
-            toast.error("Failed to export transactions");
-        } finally {
-            setExporting(false);
-        }
-    };
 
     return (
         <AdminLayout title="Revenue" dateRange={<DateRangePicker value={range} onChange={setRange} />}>
             <PageHeader title="Platform Revenue Reports" />
 
-            <ErrorBanner message={recordsError} onRetry={loadRecords} />
-            {(records || !recordsError) && (
+            <ErrorBanner message={error} onRetry={load} />
+            <DataNotice stats={stats} />
+            {(sales || !error) && (
                 <>
-                    <div className="mb-8 grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3 xl:gap-6 sm:max-xl:[&>:last-child]:col-span-2">
-                        <RevenueStatCard label="Total Gross Revenue" skeletonWidth="w-[104px]" format={formatMoney} value={stats && formatMoney(stats.totalGrossRevenue)} months={monthly((s) => s.totalGrossRevenue)} />
-                        <RevenueStatCard label="Net Platform Commission" skeletonWidth="w-[96px]" format={formatMoney} value={stats && formatMoney(stats.netPlatformCommission)} months={monthly((s) => s.netPlatformCommission)} />
-                        <RevenueStatCard label="Active Monetizing Creators" skeletonWidth="w-[72px]" format={String} value={stats?.activeMonetizingCreators.toLocaleString("en-US")} months={monthly((s) => s.activeMonetizingCreators)} />
+                    <div className="mb-8 grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4 xl:gap-6">
+                        <RevenueStatCard label="Total Gross Revenue" skeletonWidth="w-[104px]" format={formatMoney} value={stats && formatMoney(stats.gross)} months={monthly((s) => s.gross)} />
+                        <RevenueStatCard label="Platform Fee" skeletonWidth="w-[96px]" format={formatMoney} value={stats && formatMoney(stats.platformFee)} months={monthly((s) => s.platformFee)} />
+                        <RevenueStatCard label="Creator Earnings" skeletonWidth="w-[100px]" format={formatMoney} value={stats && formatMoney(stats.creatorEarnings)} months={monthly((s) => s.creatorEarnings)} />
+                        <RevenueStatCard label="Active Monetizing Creators" skeletonWidth="w-[72px]" format={String} value={stats?.activeCreators.toLocaleString("en-US")} months={monthly((s) => s.activeCreators)} />
                     </div>
                     <div className="mb-8 grid grid-cols-1 gap-6 xl:grid-cols-2">
                         <Distribution stats={stats} />
-                        <CommissionBreakdown records={records} />
+                        <CommissionBreakdown sales={sales} />
                     </div>
+                    <CreatorTable rows={creators} />
                 </>
             )}
 
-            <ErrorBanner message={page.error} onRetry={page.retry} />
-            {(initial || page.items) && (
-                <div className={CARD}>
-                    <div className="flex min-h-[93px] flex-wrap items-center justify-between gap-3 border-b border-[#1E2433] px-4 py-4 sm:px-6">
-                        <h3 className="flex items-center gap-3 text-[16px] font-bold text-white">
-                            Recent Transactions
-                            <Updating show={refreshing} />
-                        </h3>
-                        <div className="flex gap-2">
-                            <Dropdown
-                                trigger={(props) => (
-                                    <Button {...props} variant="secondary" icon={<ListFilter size={14} />} className={`!text-[12px] ${status ? "!border-blue-500 !text-blue-400" : ""}`}>
-                                        {status ? STATUSES[status].label : "FILTER"}
-                                    </Button>
-                                )}
-                            >
-                                {(close) => (
-                                    <>
-                                        <p className="border-b border-[#1E2433] px-3.5 py-2 text-[11px] text-[#9CA3AF]">Filters the rows on this page</p>
-                                        {[null, ...Object.keys(STATUSES) as PaymentStatus[]].map((s) => (
-                                            <DropdownItem key={s ?? "all"} active={status === s} onClick={() => { setStatus(s); close(); }}>
-                                                {s ? STATUSES[s].label : "ALL STATUSES"}
-                                            </DropdownItem>
-                                        ))}
-                                    </>
-                                )}
-                            </Dropdown>
-                            <Button icon={<Download size={15} />} busy={exporting} onClick={exportCsv}>Export</Button>
-                        </div>
-                    </div>
-                    <div className={refreshingClass(refreshing)}>
-                        <DataTable columns={COLUMNS} minWidth={1080}>
-                            {!visible ? (
-                                [0, 1, 2, 3, 4, 5].map((i) => <TransactionRowSkeleton key={i} i={i} />)
-                            ) : visible.length === 0 ? (
-                                <EmptyRow colSpan={7}>{status && page.total > 0 ? "No transactions on this page have that status." : "No transactions found"}</EmptyRow>
-                            ) : (
-                                visible.map((txn) => <TransactionRow key={txn.id} txn={txn} />)
-                            )}
-                        </DataTable>
-                    </div>
-                    {page.total > 0 && (
-                        <Pagination
-                            currentPage={page.currentPage}
-                            totalPages={page.totalPages}
-                            reachablePages={page.reachablePages}
-                            total={page.total}
-                            pageSize={PAGE_SIZE}
-                            onPage={page.goToPage}
-                            loading={page.loading}
-                            noun="transactions"
-                        />
-                    )}
-                </div>
-            )}
+            <Transactions revenue={revenue} range={range} status={status} onStatus={setStatus} />
         </AdminLayout>
     );
 }

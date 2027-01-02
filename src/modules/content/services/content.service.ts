@@ -1,4 +1,5 @@
 import { db } from "@/lib/firebase";
+import { idOf } from "@/lib/docId";
 import { toDate } from "@/lib/format";
 import {
     collection,
@@ -79,18 +80,11 @@ export function getPriority(reportCount: number): ModerationPriority | null {
     return "critical";
 }
 
-/** Reports, videos and users point at each other by document reference or by plain id. */
-const idOf = (value: any): string => (typeof value === "string" ? value : value?.id) || "";
-
-/** This video's open reports, however they point at it. The schema calls the collection "video", the apps "videos". */
-const openReports = (videoId: string) =>
-    getDocs(
-        query(
-            collection(db, "reports"),
-            where("video_id", "in", [videoId, doc(db, "videos", videoId), doc(db, "video", videoId)]),
-            where("report_status", "==", "in-review")
-        )
-    );
+/** This video's open reports, whether they hold its id or a reference to it. */
+async function openReports(videoId: string) {
+    const snap = await getDocs(query(collection(db, "reports"), where("report_status", "==", "in-review")));
+    return snap.docs.filter((d) => idOf(d.data().video_id) === videoId);
+}
 
 // ── Service ────────────────────────────────────────────────────────────────
 
@@ -284,9 +278,9 @@ export const contentModerationService = {
 
     async approveVideo(videoId: string): Promise<void> {
         // Mark all in-review reports for this video as approved
-        const snap = await openReports(videoId);
+        const reports = await openReports(videoId);
         await Promise.all(
-            snap.docs.map((d) => updateDoc(d.ref, { report_status: "approved", updated_at: serverTimestamp() }))
+            reports.map((d) => updateDoc(d.ref, { report_status: "approved", updated_at: serverTimestamp() }))
         );
     },
 
@@ -298,9 +292,9 @@ export const contentModerationService = {
             // An already deleted video has nothing to hide, but its reports still need closing.
             if (e?.code !== "not-found") throw e;
         }
-        const snap = await openReports(videoId);
+        const reports = await openReports(videoId);
         await Promise.all(
-            snap.docs.map((d) =>
+            reports.map((d) =>
                 updateDoc(d.ref, { report_status: "rejected", rejection_reason: reason, updated_at: serverTimestamp() })
             )
         );

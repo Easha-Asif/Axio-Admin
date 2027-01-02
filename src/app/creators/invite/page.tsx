@@ -47,7 +47,7 @@ function sentDate(ts: any) {
 function InvitationRow({ invitation, onResent }: { invitation: RecentInvitation; onResent: () => void }) {
     const { busy, resend } = useCreatorActions(invitation, onResent);
     const status = invitationStatus(invitation);
-    const tier = MONETIZATION_TIERS.find((t) => t.value === invitation.monetization_tier)?.label.replace(/ \(.*/, "");
+    const tier = MONETIZATION_TIERS.find((t) => t.value === invitation.monetization_tier)?.label;
     const action = "inline-flex h-[24px] cursor-pointer items-center gap-1.5 text-[12px] font-semibold text-blue-400 hover:text-blue-300 disabled:cursor-not-allowed disabled:opacity-50";
 
     return (

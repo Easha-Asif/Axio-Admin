@@ -24,7 +24,7 @@ export default function DataTable({ columns, minWidth, children }: {
     const labels = Object.fromEntries(columns.map(({ label }, i) => [`--label-${i + 1}`, JSON.stringify(label)]));
     return (
         <div className="overflow-x-auto">
-            <table className="data-table w-full table-fixed [&_td>code]:align-middle [&_td>span]:align-middle" style={{ minWidth, ...labels }}>
+            <table className={`data-table ${minWidth > 1200 ? "data-table-wide" : ""} w-full table-fixed [&_td>code]:align-middle [&_td>span]:align-middle`} style={{ minWidth, ...labels }}>
                 <thead>
                     <tr className="border-b border-[#1E2433] bg-white/[0.02]">
                         {columns.map(({ label, align = "left", width }) => (

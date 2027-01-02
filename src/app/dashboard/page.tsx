@@ -14,7 +14,7 @@ import { ErrorBanner, refreshingClass } from "@/components/ui/LoadState";
 import { SkeletonButton } from "@/components/ui/Skeleton";
 import { comingSoon } from "@/lib/comingSoon";
 import { downloadCsv } from "@/lib/csv";
-import { formatCompact, formatDate } from "@/lib/format";
+import { formatCompact, formatDate, formatMoney } from "@/lib/format";
 import { DashboardData, DashboardRange, rangeStart, useDashboard } from "@/modules/dashboard/useDashboard";
 import CreatorGrowthChart from "./components/CreatorGrowthChart";
 
@@ -40,12 +40,14 @@ const COLUMNS = [
     { label: "Action", width: "w-[16%]", align: "right" as const },
 ];
 
-function exportReport({ range, stats, recentSignups }: DashboardData) {
+function exportReport({ range, stats, revenue, revenueTrend, recentSignups }: DashboardData) {
     downloadCsv("dashboard-report", [
         ["Metric", "Value", "Change (%)"],
         ["Total Creators", stats.totalCreators, stats.trends.creators?.toFixed(1)],
         ["Total Viewers", stats.totalViewers, stats.trends.viewers?.toFixed(1)],
-        ["Total Revenue (USD)", stats.totalRevenue, stats.trends.revenue?.toFixed(1)],
+        ["Gross Revenue (USD)", Number(revenue.gross.toFixed(2)), revenueTrend?.toFixed(1)],
+        ["Platform Fee (USD)", Number(revenue.platformFee.toFixed(2))],
+        ["Creator Earnings (USD)", Number(revenue.creatorEarnings.toFixed(2))],
         ["Pending Approvals", stats.pendingApprovals],
         ["Change period", range === "live" ? "7d" : range],
         [],
@@ -92,7 +94,14 @@ export default function DashboardPage() {
                 <div className={`mb-8 grid grid-cols-1 gap-4 min-[480px]:grid-cols-2 xl:grid-cols-4 xl:gap-6 ${refreshingClass(refreshing)}`}>
                     <StatCard label="Total Creators" loading={initial} value={stats?.totalCreators.toLocaleString("en-US") ?? ""} trend={stats?.trends.creators} />
                     <StatCard label="Total Viewers" loading={initial} skeletonWidth="w-[80px]" value={stats ? formatCompact(stats.totalViewers) : ""} trend={stats?.trends.viewers} />
-                    <StatCard label="Total Revenue" loading={initial} skeletonWidth="w-[104px]" value={stats ? `$${Math.round(stats.totalRevenue).toLocaleString("en-US")}` : ""} trend={stats?.trends.revenue} />
+                    <StatCard
+                        label="Total Revenue"
+                        loading={initial}
+                        skeletonWidth="w-[104px]"
+                        value={data ? formatMoney(data.revenue.gross) : ""}
+                        trend={data?.revenueTrend}
+                        footer={data ? `Platform fee ${formatMoney(data.revenue.platformFee)} · Creators ${formatMoney(data.revenue.creatorEarnings)}` : ""}
+                    />
                     <StatCard
                         label="Pending Approvals"
                         loading={initial}

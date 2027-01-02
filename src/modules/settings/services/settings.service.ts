@@ -18,7 +18,8 @@ export type PayoutFrequency = "bi-weekly" | "monthly";
 
 export interface GlobalSettings {
     min_payout_val: number;
-    platform_fee_percentage: number;
+    /** The platform's share of every sale. Null until an admin sets it: there is no built-in default. */
+    platform_fee_percentage: number | null;
     default_payout_frequency: PayoutFrequency;
     enable_instant_payouts: boolean;
     platform_name: string;
@@ -28,7 +29,7 @@ export interface GlobalSettings {
 
 export const DEFAULT_SETTINGS: GlobalSettings = {
     min_payout_val: 100,
-    platform_fee_percentage: 15.0,
+    platform_fee_percentage: null,
     default_payout_frequency: "bi-weekly",
     enable_instant_payouts: false,
     platform_name: "",
@@ -71,6 +72,13 @@ export const settingsService = {
     async getGlobalSettings(): Promise<GlobalSettings> {
         const snap = await getDoc(doc(db, SETTINGS_COLLECTION, SETTINGS_DOC));
         return { ...DEFAULT_SETTINGS, ...snap.data() };
+    },
+
+    /** The platform fee as a share, such as 0.2; null when it isn't set. Single source of truth for fees. */
+    async getPlatformFeeRate(): Promise<number | null> {
+        const percentage = (await this.getGlobalSettings()).platform_fee_percentage;
+        const rate = Number(percentage) / 100;
+        return percentage === null || !Number.isFinite(rate) ? null : rate;
     },
 
     async saveGlobalSettings(
@@ -153,7 +161,7 @@ export const settingsService = {
 };
 
 const auditValue = (value: GlobalSettings[keyof GlobalSettings]) =>
-    Array.isArray(value) ? value.join(", ") : String(value);
+    value === null ? "" : Array.isArray(value) ? value.join(", ") : String(value);
 
 const currentAdmin = () => auth.currentUser?.displayName || auth.currentUser?.email || "Unknown admin";
 

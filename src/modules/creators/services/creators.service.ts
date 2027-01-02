@@ -71,10 +71,9 @@ export interface SignupRecord {
 export interface DashboardStats {
     totalCreators: number;
     totalViewers: number;
-    totalRevenue: number;
     pendingApprovals: number;
     /** Percent change over the selected window; null when it can't be worked out. */
-    trends: { creators: number | null; viewers: number | null; revenue: number | null };
+    trends: { creators: number | null; viewers: number | null };
 }
 
 /** Growth from the count before the window to the count now. */
@@ -83,28 +82,11 @@ function growth(total: number, added: number): number | null {
     return before > 0 ? (added / before) * 100 : null;
 }
 
-export interface MonetizationTier {
-    label: string;
-    value: string;
-    revShare: number;
-}
-
-export const MONETIZATION_TIERS: MonetizationTier[] = [
-    {
-        label: "Standard Partner (15% rev-share)",
-        value: "standard_partner",
-        revShare: 15,
-    },
-    {
-        label: "Premium Creator (25% rev-share)",
-        value: "premium_creator",
-        revShare: 25,
-    },
-    {
-        label: "Enterprise Content (40% rev-share)",
-        value: "enterprise_content",
-        revShare: 40,
-    },
+// No rates here: every sale uses the platform fee in Settings.
+export const MONETIZATION_TIERS = [
+    { label: "Standard Partner", value: "standard_partner" },
+    { label: "Premium Creator", value: "premium_creator" },
+    { label: "Enterprise Content", value: "enterprise_content" },
 ];
 
 export interface PaginatedCreators {
@@ -114,6 +96,12 @@ export interface PaginatedCreators {
 }
 
 // ── helpers ────────────────────────────────────────────────────────────────
+
+/** Some accounts hold `full_name` instead of `name`, or neither. */
+function toCreator(snap: DocumentSnapshot): Creator {
+    const data = snap.data() as Omit<Creator, "id"> & { full_name?: string };
+    return { ...data, id: snap.id, name: data.name || data.full_name || "" };
+}
 
 async function hydrateCategories(creators: Creator[]): Promise<Creator[]> {
     try {
@@ -224,10 +212,7 @@ export const creatorsService = {
 
             const snapshot = await getDocs(q);
 
-            let creators: Creator[] = snapshot.docs.map((d) => ({
-                id: d.id,
-                ...(d.data() as Omit<Creator, "id">),
-            }));
+            let creators: Creator[] = snapshot.docs.map((d) => toCreator(d));
 
             creators = await hydrateCategories(creators);
 
@@ -249,10 +234,7 @@ export const creatorsService = {
 
             if (!docSnap.exists()) return null;
 
-            const creator: Creator = {
-                id: docSnap.id,
-                ...(docSnap.data() as Omit<Creator, "id">),
-            };
+            const creator: Creator = toCreator(docSnap);
 
             const hydrated = await hydrateCategories([creator]);
             return hydrated[0];
@@ -436,7 +418,7 @@ export const creatorsService = {
         const snap = await getDocs(
             query(collection(db, "user"), where("type", "==", "creator"), orderBy("created_at", "desc"))
         );
-        return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Creator, "id">) }));
+        return snap.docs.map((d) => toCreator(d));
     },
 
     async getDashboardStats(since: Date): Promise<DashboardStats> {
@@ -451,36 +433,21 @@ export const creatorsService = {
                 return null;
             });
 
-        const [totalCreators, totalViewers, pendingApprovals, newCreators, newViewers, payments] = await Promise.all([
+        const [totalCreators, totalViewers, pendingApprovals, newCreators, newViewers] = await Promise.all([
             count(ofType("creator")),
             count(ofType("visitor")),
             count(where("invitation_status", "==", "pending")),
             added("creator"),
             added("visitor"),
-            getDocs(query(collection(db, "payments"), where("status", "==", "paid"))),
         ]);
-
-        const previousStart = new Date(2 * since.getTime() - Date.now());
-        let totalRevenue = 0;
-        let current = 0;
-        let previous = 0;
-        payments.forEach((d) => {
-            const { amount = 0, created_at } = d.data();
-            totalRevenue += amount;
-            const date = toDate(created_at);
-            if (date && date >= since) current += amount;
-            else if (date && date >= previousStart) previous += amount;
-        });
 
         return {
             totalCreators,
             totalViewers,
-            totalRevenue,
             pendingApprovals,
             trends: {
                 creators: newCreators === null ? null : growth(totalCreators, newCreators),
                 viewers: newViewers === null ? null : growth(totalViewers, newViewers),
-                revenue: previous > 0 ? ((current - previous) / previous) * 100 : null,
             },
         };
     },
@@ -489,7 +456,7 @@ export const creatorsService = {
         const snap = await getDocs(
             query(collection(db, "user"), where("type", "==", "creator"), orderBy("created_at", "desc"), limit(count))
         );
-        return hydrateCategories(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Creator, "id">) })));
+        return hydrateCategories(snap.docs.map((d) => toCreator(d)));
     },
 
     /** Sign-ups since a date, for the growth chart. */
@@ -515,7 +482,7 @@ export const creatorsService = {
                 limit(count)
             )
         );
-        const creators = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Creator, "id">) }));
+        const creators = snap.docs.map((d) => toCreator(d));
         const sent = await invitationService.getInvitationDates(creators.map((c) => c.id));
 
         return creators.map((creator) => {

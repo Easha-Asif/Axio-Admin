@@ -1,170 +1,132 @@
-import { db } from "@/lib/firebase";
-import { getInitials, toDate } from "@/lib/format";
+import { collection, getDocs, query, where } from "firebase/firestore";
 import { DateRange, inRange } from "@/lib/dateRange";
-import {
-    collection,
-    query,
-    where,
-    getDocs,
-    orderBy,
-    limit,
-    startAfter,
-    getCountFromServer,
-    DocumentSnapshot,
-    doc,
-    getDoc,
-    QueryConstraint,
-} from "firebase/firestore";
+import { db } from "@/lib/firebase";
+import { toDate } from "@/lib/format";
+import { settingsService } from "@/modules/settings/services/settings.service";
+import { NormalizeContext, normalizePayment, normalizeSubscription, Sale, SaleLookup } from "../normalize";
 
 // ── Types ──────────────────────────────────────────────────────────────────
 
-export type PaymentStatus = "initiated" | "completed" | "cancel" | "paid";
-export type MonetizationStrategy = "free" | "pay_per_view" | "subscription";
-
-export interface RevenueTransaction {
-    id: string;
-    user_id: string;
-    video_id: string;
-    payment_id: string;
-    status: PaymentStatus;
-    amount: number;
-    created_at: any;
-    updated_at: any;
-    // hydrated
-    creatorName: string;
-    creatorInitials: string;
-    monetization_strategy: MonetizationStrategy;
-}
-
-/** One paid payment or subscription. */
-export interface RevenueRecord {
-    amount: number;
-    creatorId: string | null;
-    date: Date | null;
-    source: "subscription" | "ppv";
-}
-
 export interface RevenueStats {
-    totalGrossRevenue: number;
-    netPlatformCommission: number;
-    activeMonetizingCreators: number;
-    transactionCount: number;
-    subscriptionRevenue: number;
-    ppvRevenue: number;
-    freeRevenue: number;
+    gross: number;
+    platformFee: number;
+    creatorEarnings: number;
+    /** Paid sales counted. */
+    sales: number;
+    activeCreators: number;
+    byType: Record<Sale["type"], number>;
+    /** Paid sales whose amount isn't recorded anywhere, so they add nothing above. */
+    missingAmount: number;
+    /** Paid sales without a saved fee while no platform fee is set. */
+    missingFee: number;
 }
 
-export interface PaginatedTransactions {
-    transactions: RevenueTransaction[];
-    lastDoc: DocumentSnapshot | null;
-    total: number;
+export interface CreatorRevenue {
+    creatorId: string;
+    creatorName: string;
+    sales: number;
+    gross: number;
+    platformFee: number;
+    creatorEarnings: number;
 }
 
-// Platform takes 15% commission
-export const PLATFORM_COMMISSION_RATE = 0.15;
+export interface SaleEvent {
+    id: string;
+    type: string;
+    status: string;
+    date: Date | null;
+}
 
-export function computeRevenueStats(records: RevenueRecord[], range: DateRange): RevenueStats {
+// ── Totals ─────────────────────────────────────────────────────────────────
+
+/** Money actually received: initiated, failed, canceled and refunded sales never count. */
+export const isPaid = (sale: Sale) => sale.status === "paid";
+
+/** The only revenue sum in the app, so the Dashboard and Revenue page always agree. */
+export function computeRevenueStats(sales: Sale[], range: DateRange): RevenueStats {
+    const stats: RevenueStats = {
+        gross: 0, platformFee: 0, creatorEarnings: 0, sales: 0, activeCreators: 0,
+        byType: { pay_per_view: 0, subscription: 0, subscription_renewal: 0 },
+        missingAmount: 0, missingFee: 0,
+    };
     const creators = new Set<string>();
-    let subscriptionRevenue = 0;
-    let ppvRevenue = 0;
-    let transactionCount = 0;
-    for (const r of records) {
-        if (!inRange(r.date, range)) continue;
-        transactionCount++;
-        if (r.creatorId) creators.add(r.creatorId);
-        if (r.source === "subscription") subscriptionRevenue += r.amount;
-        else ppvRevenue += r.amount;
+    for (const s of sales) {
+        if (!isPaid(s) || !inRange(s.date, range)) continue;
+        stats.sales++;
+        if (s.creatorId) creators.add(s.creatorId);
+        if (s.amount === null) { stats.missingAmount++; continue; }
+        if (s.platformFee === null) stats.missingFee++;
+        stats.gross += s.amount;
+        stats.platformFee += s.platformFee ?? 0;
+        stats.creatorEarnings += s.creatorEarnings ?? 0;
+        stats.byType[s.type] += s.amount;
     }
-    const totalGrossRevenue = subscriptionRevenue + ppvRevenue;
-    return {
-        totalGrossRevenue,
-        netPlatformCommission: totalGrossRevenue * PLATFORM_COMMISSION_RATE,
-        activeMonetizingCreators: creators.size,
-        transactionCount,
-        subscriptionRevenue,
-        ppvRevenue,
-        freeRevenue: 0,
-    };
+    stats.activeCreators = creators.size;
+    return stats;
 }
 
-// ── Service ────────────────────────────────────────────────────────────────
-
-const rangeFilters = ({ from, to }: DateRange): QueryConstraint[] => [
-    ...(from ? [where("created_at", ">=", from)] : []),
-    ...(to ? [where("created_at", "<=", to)] : []),
-];
-
-/** Adds the payer's name and the video's pricing to raw payments, reading each document once. */
-async function hydrate(docs: DocumentSnapshot[]): Promise<RevenueTransaction[]> {
-    const cache = new Map<string, Promise<any>>();
-    const read = (col: string, id?: string) => {
-        if (!id) return undefined;
-        const key = `${col}/${id}`;
-        if (!cache.has(key)) cache.set(key, getDoc(doc(db, col, id)).then((s) => s.data(), () => undefined));
-        return cache.get(key);
-    };
-    return Promise.all(
-        docs.map(async (d) => {
-            const data = d.data()!;
-            const [user, video] = await Promise.all([read("user", data.user_id), read("video", data.video_id)]);
-            const creatorName = user?.name || user?.email || "Unknown";
-            return {
-                id: d.id,
-                user_id: data.user_id || "",
-                video_id: data.video_id || "",
-                payment_id: data.payment_id || d.id,
-                status: data.status || "initiated",
-                amount: data.amount || 0,
-                created_at: data.created_at,
-                updated_at: data.updated_at,
-                creatorName,
-                creatorInitials: getInitials(creatorName),
-                monetization_strategy: video?.monitization_strategy || "free",
-            };
-        })
-    );
+/** Paid sales grouped by the creator who earned them, highest gross first. */
+export function revenueByCreator(sales: Sale[], range: DateRange): CreatorRevenue[] {
+    const rows = new Map<string, CreatorRevenue>();
+    for (const s of sales) {
+        if (!isPaid(s) || !inRange(s.date, range)) continue;
+        const row = rows.get(s.creatorId) ?? { creatorId: s.creatorId, creatorName: "", sales: 0, gross: 0, platformFee: 0, creatorEarnings: 0 };
+        row.creatorName ||= s.creatorName;
+        row.sales++;
+        row.gross += s.amount ?? 0;
+        row.platformFee += s.platformFee ?? 0;
+        row.creatorEarnings += s.creatorEarnings ?? 0;
+        rows.set(s.creatorId, row);
+    }
+    return [...rows.values()].sort((a, b) => b.gross - a.gross);
 }
+
+/**
+ * A subscription's first charge can be saved twice: on the subscription and as a payment.
+ * Keeps the payment, so the same money is counted once.
+ */
+function withoutDuplicates(payments: Sale[], subscriptions: Sale[]): Sale[] {
+    const key = (s: Sale, id: string) => `${s.status}:${id}`;
+    const charged = new Set(payments.filter((p) => p.paymentId).map((p) => key(p, p.paymentId)));
+    const first = new Set(payments.filter((p) => p.type === "subscription" && p.subscriptionId).map((p) => key(p, p.subscriptionId)));
+    return [
+        ...payments,
+        ...subscriptions.filter((s) => !charged.has(key(s, s.paymentId)) && !first.has(key(s, s.subscriptionId))),
+    ];
+}
+
+// ── Service (read-only: the server owns both collections) ──────────────────
 
 export const revenueService = {
-    async getRevenueRecords(): Promise<RevenueRecord[]> {
-        const paid = (name: string) => getDocs(query(collection(db, name), where("status", "==", "paid")));
-        const [payments, subscriptions] = await Promise.all([paid("payments"), paid("subscriptions")]);
-        const toRecord = (source: RevenueRecord["source"]) => (d: DocumentSnapshot): RevenueRecord => {
-            const data = d.data()!;
-            return { amount: data.amount || 0, creatorId: data.creator_id || null, date: toDate(data.created_at), source };
+    /**
+     * Payments and subscriptions in one shape, newest first. `status: "paid"` reads only
+     * those, which is all that totals need.
+     */
+    async getSales({ lookup, status, names }: {
+        lookup: SaleLookup;
+        status: "paid" | "all";
+        names: boolean;
+    }): Promise<Sale[]> {
+        const read = (name: string) => {
+            const ref = collection(db, name);
+            return getDocs(status === "paid" ? query(ref, where("status", "==", "paid")) : ref);
         };
-        return [...payments.docs.map(toRecord("ppv")), ...subscriptions.docs.map(toRecord("subscription"))];
-    },
-
-    async getTransactions(
-        pageSize: number,
-        lastDocument: DocumentSnapshot | null,
-        range: DateRange
-    ): Promise<PaginatedTransactions> {
-        const ref = collection(db, "payments");
-        const filters = rangeFilters(range);
-        const [countSnap, snap] = await Promise.all([
-            getCountFromServer(query(ref, ...filters)),
-            getDocs(query(
-                ref,
-                ...filters,
-                orderBy("created_at", "desc"),
-                ...(lastDocument ? [startAfter(lastDocument)] : []),
-                limit(pageSize)
-            )),
+        const [feeRate, payments, subscriptions] = await Promise.all([
+            settingsService.getPlatformFeeRate(), read("payments"), read("subscriptions"),
         ]);
-        return {
-            transactions: await hydrate(snap.docs),
-            lastDoc: snap.docs[snap.docs.length - 1] ?? null,
-            total: countSnap.data().count,
-        };
+        const ctx: NormalizeContext = { lookup, feeRate, names };
+        const sales = withoutDuplicates(
+            await Promise.all(payments.docs.map((d) => normalizePayment(d.id, d.data(), ctx))),
+            await Promise.all(subscriptions.docs.map((d) => normalizeSubscription(d.id, d.data(), ctx)))
+        );
+        return sales.sort((a, b) => (b.date?.getTime() ?? 0) - (a.date?.getTime() ?? 0));
     },
 
-    /** Every transaction in the range. Used by the CSV export. */
-    async getAllTransactions(range: DateRange): Promise<RevenueTransaction[]> {
-        const snap = await getDocs(
-            query(collection(db, "payments"), ...rangeFilters(range), orderBy("created_at", "desc"))
-        );
-        return hydrate(snap.docs);
+    /** Stripe history of one payment, newest first. */
+    async getEvents(paymentDocId: string): Promise<SaleEvent[]> {
+        const snap = await getDocs(collection(db, "payments", paymentDocId, "events"));
+        return snap.docs
+            .map((d) => ({ id: d.id, type: String(d.data().type ?? ""), status: String(d.data().status ?? ""), date: toDate(d.data().created_at) }))
+            .sort((a, b) => (b.date?.getTime() ?? 0) - (a.date?.getTime() ?? 0));
     },
 };

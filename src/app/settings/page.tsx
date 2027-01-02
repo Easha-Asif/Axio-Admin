@@ -44,9 +44,10 @@ function NumberField({ id, label, hint, value, onChange, prefix, suffix, max }: 
     id: string;
     label: string;
     hint: string;
-    /** Undefined while loading. */
-    value?: number;
-    onChange: (v: number) => void;
+    /** Undefined while loading, null when not set. */
+    value?: number | null;
+    /** Null when the field is emptied. */
+    onChange: (v: number | null) => void;
     prefix?: string;
     suffix?: string;
     max?: number;
@@ -65,8 +66,9 @@ function NumberField({ id, label, hint, value, onChange, prefix, suffix, max }: 
                         min={0}
                         max={max}
                         step="any"
-                        value={value}
-                        onChange={(e) => onChange(Math.min(max ?? Infinity, Math.max(0, parseFloat(e.target.value) || 0)))}
+                        value={value ?? ""}
+                        placeholder="Not set"
+                        onChange={(e) => onChange(e.target.value === "" ? null : Math.min(max ?? Infinity, Math.max(0, parseFloat(e.target.value) || 0)))}
                         className={`h-[50px] text-[18px] font-semibold ${FIELD} ${prefix ? "pl-9" : "pl-4"} ${suffix ? "pr-10" : "pr-4"}`}
                     />
                     {suffix && <span className="absolute top-1/2 right-4 -translate-y-1/2 text-[#9CA3AF]">{suffix}</span>}
@@ -103,7 +105,7 @@ export default function SettingsPage() {
                 }
             >
                 {settings || settingsError ? (
-                    <Button className="w-[131px]" busy={settingsSaving} disabled={!isDirty || !!emailError} onClick={handleSave}>
+                    <Button className="w-[131px]" busy={settingsSaving} disabled={!isDirty || !!emailError || settings?.platform_fee_percentage === null} onClick={handleSave}>
                         {settingsSaving ? "Saving…" : "Save Changes"}
                     </Button>
                 ) : (
@@ -131,7 +133,9 @@ export default function SettingsPage() {
                                     <NumberField
                                         id="platform-fee"
                                         label="Platform Fee Percentage"
-                                        hint="Default fee applied to all monetized content transactions."
+                                        hint={settings?.platform_fee_percentage === null
+                                            ? "No fee is set. Enter one to save your changes."
+                                            : "Applies to new payments only; past payments keep the fee saved on them."}
                                         suffix="%"
                                         max={100}
                                         value={settings?.platform_fee_percentage}
@@ -143,7 +147,7 @@ export default function SettingsPage() {
                                         hint="Minimum wallet balance required for payout requests."
                                         prefix="$"
                                         value={settings?.min_payout_val}
-                                        onChange={(v) => updateSetting("min_payout_val", v)}
+                                        onChange={(v) => updateSetting("min_payout_val", v ?? 0)}
                                     />
                                 </div>
                                 <div>

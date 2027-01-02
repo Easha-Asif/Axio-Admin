@@ -23,6 +23,6 @@ export function formatMoney(n: number): string {
     return n.toLocaleString("en-US", { style: "currency", currency: "USD" });
 }
 
-export function getInitials(name: string): string {
-    return name.trim().split(/\s+/).map((n) => n[0]).join("").slice(0, 2).toUpperCase() || "??";
+export function getInitials(name?: string | null): string {
+    return (name ?? "").trim().split(/\s+/).map((n) => n[0]).join("").slice(0, 2).toUpperCase() || "??";
 }

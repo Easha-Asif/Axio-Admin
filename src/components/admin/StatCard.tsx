@@ -8,12 +8,14 @@ interface StatCardProps {
     trend?: number | null;
     /** Text beside the value, in place of a trend. */
     note?: React.ReactNode;
+    /** Small line under the value. */
+    footer?: string;
     loading?: boolean;
     /** Width class of the value placeholder. */
     skeletonWidth?: string;
 }
 
-export default function StatCard({ label, value, trend, note, loading, skeletonWidth = "w-[96px]" }: StatCardProps) {
+export default function StatCard({ label, value, trend, note, footer, loading, skeletonWidth = "w-[96px]" }: StatCardProps) {
     const up = (trend ?? 0) >= 0;
     const TrendIcon = up ? TrendingUp : TrendingDown;
 
@@ -36,6 +38,11 @@ export default function StatCard({ label, value, trend, note, loading, skeletonW
                     </>
                 )}
             </div>
+            {footer !== undefined && (
+                <div className="mt-1 flex min-h-[16px] items-center text-[12px] leading-[16px] text-[#9CA3AF]">
+                    {loading ? <Skeleton strong className="h-[10px] w-[170px]" /> : footer}
+                </div>
+            )}
         </div>
     );
 }
